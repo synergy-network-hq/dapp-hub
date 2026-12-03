@@ -1,3 +1,4 @@
+const horizonOffer='For model reasoning, open https://horizon.synergy-network.io/jarvis separately. This offline panel sends nothing.';
 // Only public page names select guidance. Never inspect host forms or wallet state.
 const profiles={
   spark:['Spark','Choose Social to share a post, Create to prepare media, Launch to review an asset, Marketplace to inspect listings or Arcade to play. Check whether the selected activity is practice before using a wallet.'],
@@ -23,6 +24,6 @@ export function profile(host,path){
   return {name,guide,reply(message){
     if(/^page help:\s*limits[.!?]*$/i.test(message.trim()))return boundaries;
     if(/^(?:page help:|what can i do (?:here|on this page)|how (?:do i|can i) (?:use|get started)|explain this page)/i.test(message.trim()))return guide;
-    return guide+'\n\n'+boundaries+' Ask about a public transaction, NodeNetwork installation or a Synergy concept.';
+    return horizonOffer;
   }};
 }

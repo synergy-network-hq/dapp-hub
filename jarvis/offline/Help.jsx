@@ -30,6 +30,9 @@ export function JarvisHelp({app, summary}) {
     </button>
     {open && <>
       <p>Jarvis uses page information and offline guidance. Refresh the app before asking for updated readings. Leave out keys, recovery phrases and credentials.</p>
+      <details><summary>Continue with Horizon</summary>
+        <p>For model reasoning, open <code>https://horizon.synergy-network.io/jarvis</code> in your browser and enter the question you want to share. This panel sends nothing. Sponsored availability depends on Horizon.</p>
+      </details>
       {summary && <button type="button" onClick={() => ask('Explain this view')}>Explain this view</button>}
       <div role="log" style={{overflowWrap:'anywhere', whiteSpace:'pre-wrap'}}>
         {history.map(({user, text}, index) => <div key={index}><p><strong>You</strong> {user}</p><p><strong>Jarvis</strong> {text}</p></div>)}
