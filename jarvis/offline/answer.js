@@ -19,14 +19,24 @@ const topics = {
     [/sync|height|peer/i, 'Compare two recent heights, peer count and the selected network. Check the latest non-sensitive status line in Management before restarting.'],
   ],
 };
-export function answer(app,text,history=[]){
+const observationQuestions = {
+  atlas: /\b(height|validators?|selected (?:record|block|transaction)|this (?:block|transaction)|network status)\b/i,
+  nodenetwork: /\b(nodenetwork status|node status|network status|chain status|peers?|height|ready|sync status|observation|is .+ syncing)\b/i,
+  keystone: /\b(active proposals|selected proposal|this proposal|voting (?:deadline|window)|when does .+ (?:close|end))\b/i,
+  wallet: /\b(selected network|which network|connected|this tab)\b/i,
+};
+
+export function answer(app,text,history=[],summary){
   if(!Object.hasOwn(topics,app))throw Error('Unsupported application');
   const joke=jokeReply(text,history);
   if(joke)return joke;
+  const pageQuestion = /^(?:explain|summari[sz]e) (?:this|the current) (?:view|page|widget)[.!?]*$/i.test(text.trim());
+  if(summary && pageQuestion) return summary;
   if(app==='nodenetwork'){
     const help=nodeInstallHelp(text,history);
     if(help)return help;
   }
+  if(summary && observationQuestions[app].test(text)) return summary;
   const match=topics[app].find(([pattern])=>pattern.test(text));
   if(match)return match[1];
   const guide=app==='nodenetwork'?'Tell me which installation step stopped or ask about sync and peers.':profile(app,'/').guide;

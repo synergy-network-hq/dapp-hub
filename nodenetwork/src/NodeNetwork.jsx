@@ -1,3 +1,4 @@
+import {nodeSummary} from "../../jarvis/offline/context.js";
 import {JarvisHelp} from "../../jarvis/offline/Help.jsx";
 import {useState} from 'react';
 import {useNative} from "@synergy-network/portal-native/dapp-sdk";
@@ -10,9 +11,7 @@ import {NodeNetworkPanelFrame,NodeNetworkPanelCard} from "./NodeNetworkPanelFram
 import {CANARY_PROFILE,readNodeNetwork,nodeNetworkTarget} from './nodeNetwork.js';
 
 export function NodeNetworkApp(){
- return <><JarvisHelp app="nodenetwork"/><Application/></>;
-}
-function Application(){
+
  const n=useNative(),[section,setSection]=useState('overview'),[settingsTab,setSettingsTab]=useState('Installation isolation');
  const [target,setTarget]=useState(()=>{try{return nodeNetworkTarget(readStore('portal-native-v1:nodeNetworkTarget',{kind:'local'}));}catch{return nodeNetworkTarget({kind:'local'});}});
  const [kind,setKind]=useState(target.kind),[host,setHost]=useState(target.host||''),[port,setPort]=useState(String(target.port||22)),[targetError,setTargetError]=useState('');
@@ -33,9 +32,13 @@ function Application(){
  },`${permitted}`);
  const live=useResource(signal=>{
   if(!permitted)throw new Error('Allow NodeNetwork to read public network data in Security & permissions.');
-  return readNodeNetwork(rpc,profile,signal);
+  return readNodeNetwork(rpc,profile,signal).then(data => ({...data, profileId: profile.id}));
  },`${profile.id}:${profile.rpc}:${profile.chainId}:${permitted}`);
- return <NodeNetworkPanelFrame section={section} onSectionChange={setSection} subtitle="Genesis operator workspace · Community validator enrollment is closed." statusLabel={live.loading?'Checking observation network':live.error?'Observation network error':'Public network observed'} statusTone={live.data?'blue':'gray'} onRefresh={live.reload} refreshing={live.loading} nodeLabel={target.kind==='local'?'This machine':`${target.host}:${target.port||22}`} statusItems={[{label:'Target root',value:target.root},{label:'Observation network',value:profile.name},{label:'Chain ID',value:profile.chainId},{label:'Enrollment',value:'Genesis operators only'}]}>
+ const observation = live.data?.profileId === profile.id ? live : null;
+ const summary = nodeSummary(permitted, profile.chainId, observation);
+ return <>
+  <JarvisHelp app="nodenetwork" key={n.endpointId + ':' + n.endpoint.chainId + ':' + permitted + ':' + profile.id + ':' + profile.chainId} summary={summary}/>
+  <NodeNetworkPanelFrame section={section} onSectionChange={setSection} subtitle="Genesis operator workspace · Community validator enrollment is closed." statusLabel={live.loading?'Checking observation network':live.error?'Observation network error':'Public network observed'} statusTone={live.data?'blue':'gray'} onRefresh={live.reload} refreshing={live.loading} nodeLabel={target.kind==='local'?'This machine':`${target.host}:${target.port||22}`} statusItems={[{label:'Target root',value:target.root},{label:'Observation network',value:profile.name},{label:'Chain ID',value:profile.chainId},{label:'Enrollment',value:'Genesis operators only'}]}>
   {section==='settings'&&<Card title="Validator target"><form onSubmit={e=>{e.preventDefault();try{const next=nodeNetworkTarget({kind,host,port});setTarget(next);n.store('nodeNetworkTarget',next);setTargetError('');}catch(error){setTargetError(error.message);}}}><label>Install and manage on<select aria-label="Validator target type" value={kind} onChange={e=>setKind(e.target.value)}><option value="local" disabled={local.data?.localValidatorSupported===false}>This machine · Linux x86_64 required</option><option value="remote">Remote headless machine</option></select></label>{kind==='remote'&&<><label>Remote host<input aria-label="Remote validator host" value={host} onChange={e=>setHost(e.target.value)} placeholder="Hostname or IP address" autoComplete="off"/></label><label>SSH port<input aria-label="Remote validator SSH port" value={port} onChange={e=>setPort(e.target.value)} inputMode="numeric" autoComplete="off"/></label></>}<button>Save validator target</button><ErrorMessage error={targetError}/></form><Detail data={{target:target.kind==='local'?'This machine':target.host,root:target.root}}/><p>Saving a target does not authenticate it or authorize installation. Both target types require the same approved package and lifecycle.</p>{local.data?.localValidatorSupported===false&&<p>{local.data.reason}</p>}</Card>}
   <div className="native-actions"><label>Observation network<select aria-label="NodeNetwork observation network" value={profileId} onChange={e=>setProfileId(e.target.value)}>{profiles.map(p=><option key={p.id} value={p.id}>{p.name} · {p.chainId}</option>)}</select></label><button onClick={live.reload}>Refresh NodeNetwork</button></div>
   {section==='settings'&&<div className="native-tabs" role="tablist" aria-label="Node settings sections">{['Updates','Installation isolation'].map(name=><button role="tab" key={name} aria-selected={tab===name} onClick={()=>setSettingsTab(name)}>{name}</button>)}</div>}
@@ -52,5 +55,5 @@ function Application(){
    <Card title="Audit status"><p>A host isolation audit is required before installation and after every update. Inspect the target inventory and conformance results below; a configured target is not automatically marked compliant.</p><p>Removing NodeNetwork from Portal does not uninstall a validator or delete chain state, keys or signing journals.</p></Card>
   </div>}
   {tab&&tab!=='Network'&&<NodeController key={JSON.stringify(target)} target={target} permitted={permitted} tab={tab} master={master} localSupported={local.data?.localValidatorSupported===true}/>}
- </NodeNetworkPanelFrame>;
+ </NodeNetworkPanelFrame></>;
 }
