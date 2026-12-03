@@ -1,7 +1,11 @@
+import {JarvisHelp} from "../../jarvis/offline/Help.jsx";
 import {useState,useEffect} from "react";
 import {useNative,atlas,rpc,openExternal,openWallet,snrg,GOVERNANCE,DAO_RESERVE,Card,Resource,useResource,useAction,ErrorMessage,Table,Detail,short,Copy,submittedTransactionHash} from "@synergy-network/portal-native/dapp-sdk";
 import {WalletAction} from "@synergy-network/dapp-transaction-approval";
 export function KeystoneApp(){
+ return <><JarvisHelp app="keystone"/><Application/></>;
+}
+function Application(){
  const n=useNative(),[selected,setSelected]=useState(null),[choice,setChoice]=useState('for'),[envelope,setEnvelope]=useState(null),[filter,setFilter]=useState('All'),[creating,setCreating]=useState(false),[draft,setDraft]=useState({title:'',summary:'',proposalType:'general'});const action=useAction();const c=n.wallet.connection;const data=n.permit('keystone','readNetwork')?n.governance.data:null;
  async function prepareVote(){if(!c)throw new Error('Connect Synergy Wallet from the header.');if(selected.state!=='active')throw new Error('This proposal is not in its voting period.');const payload={schema:'keystone.governance.vote.v1',network:'synergy-testnet-v3',chainId:'0x4f2',voter:c.address,proposalHash:selected.proposalHash,choice,voteValueNwei:'1',createdAt:new Date().toISOString(),origin:'https://synergy-network.io/portal'};await build('vote',payload);}
  async function build(kind,payload){if(!c)throw new Error('Connect Synergy Wallet from the header.');if(c.chainId!=='synergy:1266'||n.endpoint.chainId!==1266)throw new Error('Governance requires chain 1266.');const [nonce,gas]=await Promise.all([rpc('synergy_getAccountNonce',[c.address]),rpc('synergy_gasPrice')]);const tx={from:c.address,to:kind==='proposal'?GOVERNANCE:DAO_RESERVE,value:kind==='proposal'?'125000000000000':'1',data:`governance_${kind}:${JSON.stringify(payload)}`,nonce:Number(nonce),gasLimit:kind==='proposal'?'500000':'100000',maxFee:String(gas),chainId:'0x4f2',networkId:'synergy-testnet-v3',signatureAlgorithm:'fndsa',timestamp:Math.floor(Date.now()/1000)};const sim=await rpc('synergy_simulateTransaction',[tx]);if(sim?.success===false)throw new Error(sim.error||'Governance simulation rejected this request');setEnvelope(tx);}

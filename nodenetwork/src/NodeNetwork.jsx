@@ -1,3 +1,4 @@
+import {JarvisHelp} from "../../jarvis/offline/Help.jsx";
 import {useState} from 'react';
 import {useNative} from "@synergy-network/portal-native/dapp-sdk";
 import {rpc} from "@synergy-network/portal-native/dapp-sdk";
@@ -9,6 +10,9 @@ import {NodeNetworkPanelFrame,NodeNetworkPanelCard} from "./NodeNetworkPanelFram
 import {CANARY_PROFILE,readNodeNetwork,nodeNetworkTarget} from './nodeNetwork.js';
 
 export function NodeNetworkApp(){
+ return <><JarvisHelp app="nodenetwork"/><Application/></>;
+}
+function Application(){
  const n=useNative(),[section,setSection]=useState('overview'),[settingsTab,setSettingsTab]=useState('Installation isolation');
  const [target,setTarget]=useState(()=>{try{return nodeNetworkTarget(readStore('portal-native-v1:nodeNetworkTarget',{kind:'local'}));}catch{return nodeNetworkTarget({kind:'local'});}});
  const [kind,setKind]=useState(target.kind),[host,setHost]=useState(target.host||''),[port,setPort]=useState(String(target.port||22)),[targetError,setTargetError]=useState('');

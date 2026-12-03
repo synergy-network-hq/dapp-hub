@@ -1,6 +1,10 @@
+import {JarvisHelp} from "../../jarvis/offline/Help.jsx";
 import {useState,useEffect} from "react";
 import {useNative,atlas,rpc,openExternal,openWallet,snrg,GOVERNANCE,DAO_RESERVE,Card,Resource,useResource,useAction,ErrorMessage,Table,Detail,short,Copy,submittedTransactionHash} from "@synergy-network/portal-native/dapp-sdk";
 export function AtlasApp(){
+ return <><JarvisHelp app="atlas"/><Application/></>;
+}
+function Application(){
  const n=useNative(),[tab,setTab]=useState('blocks'),[page,setPage]=useState(1),[query,setQuery]=useState(''),[lookup,setLookup]=useState(''),[detail,setDetail]=useState(null);const action=useAction();
  useEffect(()=>{const load=e=>{const value=e?.detail||localStorage.getItem('portal-native-v1:atlasLookup');if(value){setQuery(String(value).replace(/^\"|\"$/g,''));setLookup(String(value).replace(/^\"|\"$/g,''));localStorage.removeItem('portal-native-v1:atlasLookup');}};load();window.addEventListener('portal-atlas-lookup',load);return()=>window.removeEventListener('portal-atlas-lookup',load);},[]);
  const value=useResource(signal=>{if(!n.permit('atlas','readNetwork'))throw new Error('Atlas network access is revoked in Security.');if(Number(n.endpoint.chainId)!==1266)throw new Error('Atlas is indexed for chain 1266; switch back to Testnet.');return atlas(lookup?`search?q=${encodeURIComponent(lookup)}`:`${tab}?page=${page}&limit=20`,{signal});},`${tab}:${page}:${lookup}:${n.endpointId}:${n.permit('atlas','readNetwork')}`);

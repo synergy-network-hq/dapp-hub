@@ -1,7 +1,11 @@
+import {JarvisHelp} from "../../jarvis/offline/Help.jsx";
 import {useState,useEffect} from "react";
 import {useNative,atlas,rpc,openExternal,openWallet,snrg,GOVERNANCE,DAO_RESERVE,Card,Resource,useResource,useAction,ErrorMessage,Table,Detail,short,Copy,submittedTransactionHash} from "@synergy-network/portal-native/dapp-sdk";
 import {WalletAction} from "@synergy-network/dapp-transaction-approval";
 export function WalletApp(){
+ return <><JarvisHelp app="wallet"/><Application/></>;
+}
+function Application(){
  const n=useNative(),c=n.wallet.connection,[tab,setTab]=useState('Assets'),[recipient,setRecipient]=useState(''),[amount,setAmount]=useState(''),[envelope,setEnvelope]=useState(null),[contactName,setContactName]=useState(''),[contactAddress,setContactAddress]=useState('');const action=useAction();
  const addContact=()=>{if(!contactName.trim()||!/^syn[a-z0-9]{20,150}$/.test(contactAddress.trim()))throw new Error('Enter a name and valid Synergy address.');if(n.profile.contacts?.some(item=>item.address===contactAddress.trim()))throw new Error('This address is already in your address book.');n.setProfile({...n.profile,contacts:[...(n.profile.contacts||[]),{id:globalThis.crypto?.randomUUID?.()||String(Date.now()),name:contactName.trim(),address:contactAddress.trim()}]});setContactName('');setContactAddress('');};
  const tokens=useResource(signal=>{if(!c)return null;if(!n.permit('wallet','readWallet'))throw new Error('Wallet access is revoked in Security & permissions.');if(n.endpoint.chainId!==1266)throw new Error('Select Synergy Testnet for this wallet.');return atlas(`wallets/${c.address}/token-balances`,{signal});},`${c?.address}:${n.endpointId}:${n.permit('wallet','readWallet')}`);
