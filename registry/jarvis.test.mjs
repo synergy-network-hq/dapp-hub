@@ -59,3 +59,7 @@ test('governance uses the current indexed proposal and Wallet only reports conne
   assert.match(walletSummary(true, 1266, 'synergy:99999', 'Receive'), /require both/);
   assert.match(walletSummary(false, 1266, 'synergy:1266', 'Receive'), /permissions/);
 });
+test('all offline panels refuse wallet execution before local guidance',()=>{
+  for(const app of ['atlas','wallet','keystone','nodenetwork'])
+    assert.equal(answer(app,'Send 1 ETH to Alice'),'Sorry, I am not allowed to spend your money autonomously.  it is for yours and my own protection');
+});

@@ -1,3 +1,4 @@
+import {walletActionRequest,readOnlyWalletNotice} from './wallet-authority.js';
 import {profile} from './guidance.js';
 import {nodeInstallHelp} from './node-install-help.js';
 import {jokeReply} from './jokes.js';
@@ -28,6 +29,7 @@ const observationQuestions = {
 
 export function answer(app,text,history=[],summary){
   if(!Object.hasOwn(topics,app))throw Error('Unsupported application');
+  if(walletActionRequest(text))return readOnlyWalletNotice;
   const joke=jokeReply(text,history);
   if(joke)return joke;
   const pageQuestion = /^(?:explain|summari[sz]e) (?:this|the current) (?:view|page|widget)[.!?]*$/i.test(text.trim());

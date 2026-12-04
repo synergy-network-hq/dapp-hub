@@ -1,5 +1,5 @@
 // Generated from Jarvis by scripts/export-hub-help.mjs
-const packageInfo={"version":"0.4.474"};
+const packageInfo={"version":"0.4.475"};
 
 // Labels follow the Portal desktop installation review, preflight and VPN enrollment screens.
 const prefix = 'NodeNetwork installation help. ';
