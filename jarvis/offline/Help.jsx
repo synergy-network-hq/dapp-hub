@@ -26,7 +26,7 @@ export function JarvisHelp({app, summary}) {
 
   return <section aria-label="Jarvis offline help">
     <button type="button" aria-expanded={open} onClick={open ? close : () => setOpen(true)}>
-      {open ? 'Close and clear Jarvis' : 'Ask Jarvis'}
+      <picture aria-hidden="true"><source media="(prefers-reduced-motion: no-preference)" srcSet={new URL("./robot/motion.webp",import.meta.url).href} /><img alt="" width="56" height="74" style={{verticalAlign:"middle",objectFit:"contain"}} src={new URL("./robot/still.png",import.meta.url).href} /></picture>{open ? 'Close and clear Jarvis' : 'Ask Jarvis'}
     </button>
     {open && <>
       <p>Jarvis uses page information and offline guidance. Refresh the app before asking for updated readings. Leave out keys, recovery phrases and credentials.</p>
