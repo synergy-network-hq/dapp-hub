@@ -2,12 +2,27 @@
   "schemaVersion": 1,
   "id": "vault",
   "name": "Vault",
-  "desc": "Secure files, encrypted sharing and digital signatures",
+  "desc": "Shared accounts, payment approvals and protected documents.",
   "audience": "Everyone",
   "status": "coming-soon",
   "publisher": "Synergy Network",
   "category": "Privacy & Security",
   "sections": [
+    "Shared Vault accounts and supported networks",
+    "Owner wallets and hardware signers",
+    "Balances, deposits and receipts",
+    "Payments, batches and scheduled payments",
+    "Proposals, approval links and signatures",
+    "Teams, roles and audit history",
+    "Spending rules, limits and permissions",
+    "Emergency controls and recovery",
+    "Owner changes, upgrades and migration",
+    "Tokens and contract permissions",
+    "Bitcoin multisig and independent signing",
+    "Native Synergy and cross-chain accounts",
+    "Treasury reporting and exports",
+    "Swaps, staking and governance voting",
+    "Application connections and sponsored transactions",
     "Secure documents",
     "Encrypted storage",
     "Digital signatures",
@@ -20,5 +35,56 @@
   ],
   "implementationStatus": "planned",
   "sourceDirectory": "vault",
-  "release": null
+  "release": null,
+  "featureGroups": [
+    {
+      "name": "Accounts and payments",
+      "sections": [
+        "Shared Vault accounts and supported networks",
+        "Owner wallets and hardware signers",
+        "Balances, deposits and receipts",
+        "Payments, batches and scheduled payments",
+        "Proposals, approval links and signatures",
+        "Bitcoin multisig and independent signing",
+        "Native Synergy and cross-chain accounts"
+      ]
+    },
+    {
+      "name": "Teams and approvals",
+      "sections": [
+        "Teams, roles and audit history",
+        "Spending rules, limits and permissions",
+        "Tokens and contract permissions",
+        "Treasury reporting and exports"
+      ]
+    },
+    {
+      "name": "Security and recovery",
+      "sections": [
+        "Emergency controls and recovery",
+        "Owner changes, upgrades and migration"
+      ]
+    },
+    {
+      "name": "Connected apps",
+      "sections": [
+        "Swaps, staking and governance voting",
+        "Application connections and sponsored transactions"
+      ]
+    },
+    {
+      "name": "Documents and sharing",
+      "sections": [
+        "Secure documents",
+        "Encrypted storage",
+        "Digital signatures",
+        "Secure sharing",
+        "Access permissions",
+        "Integrity verification",
+        "Access receipts",
+        "Expiring shares",
+        "Protected data"
+      ]
+    }
+  ]
 }
