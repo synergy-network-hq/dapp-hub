@@ -1,8 +1,9 @@
 import {nodeNetworkTarget} from './nodeNetwork.js';
 
 export const requestOperations = Object.freeze([
- 'authorization_stage','update_stage','bare_bootstrap_rollback','network_formation_prepare','network_formation_sign','network_transport_prepare','network_transport_sign','treasury_send_prepare','treasury_send_submit','treasury_prepare','guest_create','guest_stop','guest_resume','guest_remove',
- 'bootstrap', 'install', 'identity_generate', 'formation_prepare', 'genesis_stage', 'genesis_bind', 'commission', 'register', 'vpn_enroll', 'vpn_stop','vpn_resume','boot_policy', 'start', 'stop', 'restart', 'upgrade', 'uninstall',
+ 'authorization_stage','update_stage','bare_bootstrap_rollback','gateway_management_access_cleanup','control_restore','controller_ssh_repair','gateway_install','gateway_target_generate','gateway_target_commission','gateway_admission_prepare','gateway_admission_sign','gateway_metadata_restore','network_formation_prepare','network_formation_sign','network_transport_prepare','network_transport_sign','treasury_send_prepare','treasury_send_submit','validator_admission_prepare','validator_admission_import_chain','validator_admission_import_shadow','membership_retirement_approve','membership_retirement_fee_prepare','membership_retirement_submit','ethereum_activation_approve','ethereum_activation_fee_prepare','ethereum_activation_submit','wallet_release_authoring_prepare','wallet_release_authoring_sign','wallet_release_delegate_issuer','treasury_prepare','guest_create','guest_stop','guest_resume','guest_remove',
+ 'sentry_install','sentry_commission','gateway_route_update','validator_ingress_update','validator_ingress_start','validator_ingress_stop',
+ 'bootstrap', 'install', 'r1_identity_generate', 'identity_generate', 'formation_prepare', 'genesis_stage', 'genesis_bind', 'commission', 'register', 'vpn_reauthorize','vpn_enroll', 'vpn_stop','vpn_resume','boot_policy', 'start', 'stop', 'restart', 'upgrade', 'uninstall',
 ]);
 
 export const requestStatusOptions = [
@@ -18,12 +19,13 @@ export const requestStatusOptions = [
 ];
 
 function requestOutcome(record) {
+ if (record.state === 'verified_vpn_resume_failed') return 'refused';
  if (record.state === 'verified_target_outcome') return 'verified';
  if (record.state === 'verified_bootstrap_absence') return 'absence';
  if (record.state === 'verified_guest_resume_stopped') return 'stopped';
  if (record.state === 'verified_treasury_prepare_not_applied' || record.state === 'verified_readiness_not_applied' || record.state === 'verified_commission_not_applied') return 'not-applied';
  if (record.state === 'verified_transport_not_applied') return 'not-applied';
- if (record.state === 'verified_upgrade_not_applied') return 'not-applied';
+ if (record.state === 'verified_upgrade_not_applied' || record.state === 'verified_gateway_start_not_applied' || record.state === 'verified_gateway_metadata_not_applied') return 'not-applied';
  if (record.state !== 'response_received') return 'unresolved';
  return record.response_ok ? 'reported-ok' : 'refused';
 }
@@ -39,13 +41,16 @@ export function requestStatusLabel(record) {
  if (record.state === 'verified_readiness_not_applied') return 'Readiness authorization not applied · fresh collection and separate confirmation required';
  if (record.state === 'verified_transport_not_applied') return 'Transport authorization not applied · separate staging confirmation required';
  if (record.state === 'verified_upgrade_not_applied') return 'Upgrade not applied · unchanged installation verified';
+ if (record.state === 'verified_vpn_resume_failed') return 'VPN resume failed · original request retained';
+ if (record.state === 'verified_gateway_metadata_not_applied') return 'Gateway management authorization not applied · original request retained';
+ if (record.state === 'verified_gateway_start_not_applied') return 'Gateway start not applied · inactive relay verified';
  return requestOutcome(record) === 'reported-ok' ? 'Controller reported ok' : 'Controller reported refusal';
 }
 
 export function filterRequests(records, {status, operation, target}) {
  return records.filter(record =>
   (status === 'all' || requestOutcome(record) === status
-   || (status === 'responses' && ['response_received','verified_target_outcome','verified_bootstrap_absence','verified_guest_resume_stopped','verified_upgrade_not_applied','verified_transport_not_applied','verified_readiness_not_applied','verified_commission_not_applied','verified_treasury_prepare_not_applied'].includes(record.state)))
+   || (status === 'responses' && ['response_received','verified_target_outcome','verified_bootstrap_absence','verified_guest_resume_stopped','verified_upgrade_not_applied','verified_gateway_start_not_applied','verified_gateway_metadata_not_applied','verified_vpn_resume_failed','verified_transport_not_applied','verified_readiness_not_applied','verified_commission_not_applied','verified_treasury_prepare_not_applied'].includes(record.state)))
   && (operation === 'all' || record.operation === operation)
   && (!target || record.target_digest === target),
  );
@@ -86,8 +91,11 @@ const validState = record => {
  if (record.state === 'verified_commission_not_applied') return record.operation === 'commission' && record.response_ok === false && record.observed_at_ms >= record.recorded_at_ms;
  if (['verified_transport_not_applied','verified_readiness_not_applied'].includes(record.state)) return record.operation === 'authorization_stage' && record.response_ok === false && record.observed_at_ms >= record.recorded_at_ms;
  if (record.state === 'verified_upgrade_not_applied') return record.operation === 'upgrade' && record.response_ok === false && record.observed_at_ms >= record.recorded_at_ms;
+ if (record.state === 'verified_vpn_resume_failed') return record.operation === 'vpn_resume' && record.response_ok === false && record.observed_at_ms >= record.recorded_at_ms;
+ if (record.state === 'verified_gateway_metadata_not_applied') return record.operation === 'gateway_metadata_restore' && record.response_ok === false && record.observed_at_ms >= record.recorded_at_ms;
+ if (record.state === 'verified_gateway_start_not_applied') return record.operation === 'start' && record.response_ok === false && record.observed_at_ms >= record.recorded_at_ms;
  if (record.state === 'verified_guest_resume_stopped') return record.operation === 'guest_resume' && record.response_ok === false && record.observed_at_ms >= record.recorded_at_ms;
- if (record.state === 'verified_target_outcome') return record.response_ok === true && ['vpn_stop','vpn_resume','boot_policy','authorization_stage','update_stage','identity_generate','network_formation_prepare','network_formation_sign','network_transport_prepare','network_transport_sign','treasury_prepare','treasury_send_prepare','treasury_send_submit','guest_create','guest_resume','formation_prepare','genesis_stage','genesis_bind'].includes(record.operation);
+ if (record.state === 'verified_target_outcome') return record.response_ok === true && ['upgrade','controller_ssh_repair','vpn_stop','vpn_resume','boot_policy','authorization_stage','update_stage','r1_identity_generate','identity_generate','network_formation_prepare','network_formation_sign','network_transport_prepare','network_transport_sign','treasury_prepare','treasury_send_prepare','treasury_send_submit','validator_admission_prepare','validator_admission_import_chain','validator_admission_import_shadow','membership_retirement_approve','membership_retirement_fee_prepare','membership_retirement_submit','ethereum_activation_approve','ethereum_activation_fee_prepare','ethereum_activation_submit','wallet_release_authoring_prepare','wallet_release_authoring_sign','wallet_release_delegate_issuer','guest_create','guest_resume','formation_prepare','genesis_stage', 'genesis_bind','gateway_admission_prepare','gateway_admission_sign','gateway_install','gateway_target_generate','gateway_target_commission','sentry_install','sentry_commission','gateway_route_update','validator_ingress_update'].includes(record.operation);
  return record.state === 'response_received' && typeof record.response_ok === 'boolean';
 };
 const historyLimit = 256;

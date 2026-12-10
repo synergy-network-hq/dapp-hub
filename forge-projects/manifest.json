@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "forge-projects",
   "name": "Forge Projects",
-  "desc": "Forge projects/workspaces from inside Portal",
+  "desc": "Organize projects and compile smart contracts.",
   "audience": "Developers",
   "status": "available",
   "publisher": "Synergy Network",

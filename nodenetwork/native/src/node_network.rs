@@ -167,20 +167,53 @@ fn inspect(root: &Path) -> Result<Value, String> {
         "packageSha256":receipt.get("package_sha256"),"role":receipt.get("role")}))
 }
 
-pub fn status() -> Result<Value, String> {
-    if !cfg!(target_os = "linux") {
-        return Ok(json!({"platform":std::env::consts::OS,"localValidatorSupported":false,
-            "controlAvailable":false,"qualification":"not-verified",
-            "reason":"The current master validator package targets Linux x86_64. Use an authenticated remote Linux target."}));
+#[derive(serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case", rename_all_fields = "camelCase")]
+enum ValidatorRegistrationStatus {
+    Unsupported {
+        active_execution_profile: Option<(&'static str, u64)>,
+        required_execution_profile: (&'static str, u64),
+        required_operation: (&'static str, u64),
+    },
+}
+
+fn validator_registration_status() -> ValidatorRegistrationStatus {
+    // Local host inventory cannot authenticate the current execution definition.
+    ValidatorRegistrationStatus::Unsupported {
+        active_execution_profile: None,
+        required_execution_profile: ("QACE-PAYLOAD-R1", 20261204),
+        required_operation: ("QACE-VALIDATOR-REGISTRATION-R1", 1),
     }
-    let mut value = inspect(Path::new("/opt/synergy"))?;
-    value["platform"] = json!(std::env::consts::OS);
-    value["localValidatorSupported"] = json!(cfg!(target_arch = "x86_64"));
+}
+
+pub fn status() -> Result<Value, String> {
+    let mut value = if cfg!(target_os = "linux") {
+        let mut value = inspect(Path::new("/opt/synergy"))?;
+        value["platform"] = json!(std::env::consts::OS);
+        value["localValidatorSupported"] = json!(cfg!(target_arch = "x86_64"));
+        value
+    } else {
+        json!({"platform":std::env::consts::OS,"localValidatorSupported":false,
+            "controlAvailable":false,"qualification":"not-verified",
+            "reason":"The current master validator package targets Linux x86_64. Use an authenticated remote Linux target."})
+    };
+    value["validatorRegistration"] = json!(validator_registration_status());
     Ok(value)
 }
 
 #[cfg(test)] mod tests {
     use super::*;
+
+    #[test]
+    fn validator_registration_without_authenticated_chain_context_is_unsupported() {
+        assert_eq!(json!(validator_registration_status()), json!({
+            "status": "unsupported",
+            "activeExecutionProfile": null,
+            "requiredExecutionProfile": ["QACE-PAYLOAD-R1", 20261204],
+            "requiredOperation": ["QACE-VALIDATOR-REGISTRATION-R1", 1],
+        }));
+    }
+
     #[cfg(unix)]
     const FIXTURE_MEMBERS: [&str; 4] = ["bin/synergy-node", "tools/synergy_linux.py", "tools/lifecycle.py", "lib/apqe/build-report.json"];
 

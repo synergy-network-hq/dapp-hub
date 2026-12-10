@@ -9,7 +9,13 @@ fn exact(v:&Value,names:&[&str])->bool{v.as_object().is_some_and(|o|o.len()==nam
 fn pin(v:&Value)->bool{v.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))}
 fn nonce(v:&Value)->bool{v.as_u64().is_some_and(|n|n<u64::MAX)}
 fn decimal(v:&Value,positive:bool)->bool{v.as_str().is_some_and(|s|s.parse::<u128>().is_ok_and(|n|n.to_string()==s&&(!positive||n>0)))}
-fn transfer(p:&Value)->bool{p["receiver"].as_str().is_some_and(|s|s.starts_with("syna1")&&(15..=128).contains(&s.len())&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()))&&decimal(&p["amount_nwei"],true)}
+fn transfer(p:&Value)->bool{
+ p["receiver"].as_str().is_some_and(|s|
+  s.starts_with("syna1")&&(15..=128).contains(&s.len())&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit())
+  ||s.strip_prefix("synw").is_some_and(|h|h.len()==40&&h.bytes().all(|b|b.is_ascii_hexdigit())))
+ &&decimal(&p["amount_nwei"],true)
+}
+
 pub(super) fn validate(request:&Request)->Result<bool,String>{
  let p=&request.parameters;
  let valid=match request.operation.as_str(){
@@ -115,7 +121,7 @@ pub async fn portal_nodenetwork_treasury_send(window:tauri::WebviewWindow,app:ta
   (Request{version:1,operation:"treasury_send_submit".into(),parameters:json!({"nonce":review["nonce"],"request_sha256":review["request_sha256"]})},review)
  }else{return Err("Unsupported treasury send operation".into())};
  if operation=="prepare"{require_fresh_quote(&request)?;}
- let message=format!("NON-INCENTIVIZED ENGINEERING ORDINARY TEST TRANSFER\nTarget: {}\nRecipient: {}\nAmount: {} nWei\nFee: 840000 nWei\nNonce: {}\nExact request: {}\n\n{}\nThis is an ordinary syna transfer, not a protected SynW action. Keys stay in coordinator custody. No automatic retry or duplicate submission is permitted. Balance/nonce are finalized local RPC observations; keytool authenticates the exact signed formation and, when needed, autonomous epoch lineage and registry independently.",target.label(),review["receiver"],review["amount_nwei"],review["nonce"],request.approval_id(),if operation=="prepare"{"Prepare and encrypt this exact immutable intent. This does not broadcast."}else{"Consume the one-use encrypted dispatch now. A lost reply remains uncertain; reconcile by immutable transaction ID."});
+ let message=format!("NON-INCENTIVIZED ENGINEERING ORDINARY TEST TRANSFER\nTarget: {}\nRecipient: {}\nAmount: {} nWei\nFee: 840000 nWei\nNonce: {}\nExact request: {}\n\n{}\nThis is a native treasury transfer. A protected recipient must already be registered under the active Wallet policy; Core validates its canonical checksum and credit eligibility. This does not authorize spending from that Wallet. Keys stay in coordinator custody. No automatic retry or duplicate submission is permitted. Balance/nonce are finalized local RPC observations; keytool authenticates the exact signed formation and, when needed, autonomous epoch lineage and registry independently.",target.label(),review["receiver"],review["amount_nwei"],review["nonce"],request.approval_id(),if operation=="prepare"{"Prepare and encrypt this exact immutable intent. This does not broadcast."}else{"Consume the one-use encrypted dispatch now. A lost reply remains uncertain; reconcile by immutable transaction ID."});
  let title=if operation=="prepare"{"Review encrypted treasury preparation"}else{"Review one-use test transfer dispatch"};
  let consent=tauri::async_runtime::spawn_blocking(move||window.dialog().message(message).parent(&window).title(title).buttons(MessageDialogButtons::OkCancel).blocking_show()).await.map_err(|_|"Treasury confirmation interrupted")?;if !consent{return Ok(None)}
  let transaction=crate::authorization_lifecycle::continuation_lock(&base,&target)?;

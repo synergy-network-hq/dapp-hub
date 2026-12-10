@@ -1,4 +1,4 @@
-//! Native configuration of the gateway's dedicated NetBird access policy.
+//! Native Sentry-only NetBird resource authoring. This never enrolls a peer.
 use crate::{
     node_controller::{self, Target},
     vpn_credential,
@@ -17,7 +17,9 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
 
-const PROFILE: &str = "nodenetwork-gateway-access-scope-v1";
+const PROFILE: &str = "nodenetwork-sentry-access-scope-v1";
+// This immutable coordinator capability is shared; the fresh authoring scope,
+// selected role, resource namespace and exported provider are Sentry-specific.
 const COORDINATOR_PROFILE: &str = "nodenetwork-gateway-vpn-coordinator-v1";
 const COORDINATOR_FIELDS: &[&str] = &["api_origin", "management_origin", "account_id", "ca_sha256"];
 const ORIGIN: &[(&str, usize)] = &[
@@ -42,14 +44,14 @@ struct Inputs {
 }
 
 fn json_bytes(raw: &[u8]) -> Result<Value, String> {
-    serde_json::from_slice(raw).map_err(|_| "Invalid gateway access input JSON".into())
+    serde_json::from_slice(raw).map_err(|_| "Invalid sentry access input JSON".into())
 }
 
 fn unix_now() -> Result<u64, String> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
-        .map_err(|_| "Gateway policy review needs a valid clock".into())
+        .map_err(|_| "Sentry policy review needs a valid clock".into())
 }
 
 fn scope_target(target: &Target, host_line: &str) -> String {
@@ -57,29 +59,99 @@ fn scope_target(target: &Target, host_line: &str) -> String {
     hash(value.to_string().as_bytes())
 }
 
+fn exact(value: &Value, fields: &[&str]) -> bool {
+    value.as_object().is_some_and(|map| {
+        map.len() == fields.len() && fields.iter().all(|field| map.contains_key(*field))
+    })
+}
+
+fn draft(profile: &Value) -> Result<(), String> {
+    if !exact(
+        profile,
+        &[
+            "schema",
+            "profile_id",
+            "network_name",
+            "network_id",
+            "chain_id",
+            "node_name",
+            "role",
+            "genesis_hash",
+            "origin",
+            "sentry",
+        ],
+    ) || profile["role"] != "sentry"
+        || profile["schema"] != "synergy-network-provisioning-v1"
+        || !exact(
+            &profile["sentry"],
+            &[
+                "listen",
+                "gateway_ip",
+                "validator_address",
+                "validator_rpc_port",
+                "vpn_provider_sha256",
+                "vpn_credential_locator_sha256",
+            ],
+        )
+        || !profile["sentry"]["vpn_provider_sha256"].is_null()
+        || !profile["sentry"]["vpn_credential_locator_sha256"].is_null()
+    {
+        return Err(
+            "Select a closed Sentry-only draft with no prior provider or credential binding".into(),
+        );
+    }
+    let genesis = profile["genesis_hash"]
+        .as_str()
+        .ok_or("Sentry Genesis digest required")?;
+    if genesis.len() != 64
+        || !genesis
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || profile["chain_id"].as_u64().is_none_or(|chain| chain == 0)
+        || !profile["network_id"].as_str().is_some_and(|id| {
+            (2..=128).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        })
+    {
+        return Err("Sentry draft needs an exact network, chain and Genesis".into());
+    }
+    Ok(())
+}
+
 fn read_origin(folder: &Path, profile: &Value, scope: &Value) -> Result<(), String> {
+    draft(profile)?;
     if profile["origin"]
         .as_object()
         .is_none_or(|pins| pins.len() != ORIGIN.len())
-        || profile["role"] != "rpc_gateway"
+        || profile["role"] != "sentry"
         || profile["schema"] != "synergy-network-provisioning-v1"
-        || !profile["gateway"]["vpn_provider_sha256"].is_null()
-        || !profile["gateway"]["vpn_credential_locator_sha256"].is_null()
+        || !profile["sentry"]["vpn_provider_sha256"].is_null()
+        || !profile["sentry"]["vpn_credential_locator_sha256"].is_null()
     {
         return Err(
-            "Select a gateway draft with the complete pinned origin and no prior VPN binding"
-                .into(),
+            "Select a sentry draft with the complete pinned origin and no prior VPN binding".into(),
         );
     }
-    let port = crate::gateway_vpn::relay_port(&profile["gateway"]["validator_relay_port"])
+    let port = crate::gateway_vpn::relay_port(&profile["sentry"]["validator_rpc_port"])
         .ok_or("Select a valid configured upstream RPC relay port")?;
     let formation = read(&folder.join("formation-context.json"), 4096, false)?;
     let formation_doc = json_bytes(&formation)?;
     let chain = profile["chain_id"]
         .as_u64()
         .filter(|id| *id > 0)
-        .ok_or("Invalid gateway chain ID")?;
-    if scope["network_binding"]
+        .ok_or("Invalid sentry chain ID")?;
+    if !exact(
+        &formation_doc,
+        &["network_id", "chain_id_hex", "formation_id"],
+    ) || !formation_doc["formation_id"].as_str().is_some_and(|value| {
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            && value.bytes().any(|b| b != b'0')
+    }) || scope["network_binding"]
         != json!({"network_id": profile["network_id"], "chain_id": chain,
         "formation_sha256": hash(&formation)})
         || formation_doc["network_id"] != profile["network_id"]
@@ -96,12 +168,12 @@ fn read_origin(folder: &Path, profile: &Value, scope: &Value) -> Result<(), Stri
             false,
         )?;
         if profile["origin"][*name] != hash(&raw) {
-            return Err(format!("Gateway draft origin pin differs for {name}"));
+            return Err(format!("Sentry draft origin pin differs for {name}"));
         }
         if *name == "network-manifest.json"
             && json_bytes(&raw)?["genesis_hash"] != profile["genesis_hash"]
         {
-            return Err("Gateway draft and network manifest Genesis differ".into());
+            return Err("Sentry draft and network manifest Genesis differ".into());
         }
         if *name == "transport-registry.json" {
             let registry = json_bytes(&raw)?;
@@ -109,24 +181,24 @@ fn read_origin(folder: &Path, profile: &Value, scope: &Value) -> Result<(), Stri
                 .as_array()
                 .filter(|v| !v.is_empty() && v.len() <= 128)
             else {
-                return Err("Invalid gateway transport registry".into());
+                return Err("Invalid sentry transport registry".into());
             };
             let mut matching = validators.iter().filter(|v| {
                 v["revoked"] == false
                     && v["node_address"].is_string()
-                    && v["node_address"] == profile["gateway"]["validator_address"]
+                    && v["node_address"] == profile["sentry"]["validator_address"]
             });
             let selected = matching
                 .next()
-                .ok_or("Gateway upstream is absent from the pinned transport registry")?;
+                .ok_or("Sentry upstream is absent from the pinned transport registry")?;
             if matching.next().is_some() {
-                return Err("Gateway upstream is ambiguous".into());
+                return Err("Sentry upstream is ambiguous".into());
             }
             let overlay: std::net::SocketAddr = selected["dial_address"]
                 .as_str()
-                .ok_or("Gateway upstream has no literal dial address")?
+                .ok_or("Sentry upstream has no literal dial address")?
                 .parse()
-                .map_err(|_| "Gateway upstream has an invalid literal dial address")?;
+                .map_err(|_| "Sentry upstream has an invalid literal dial address")?;
             if overlay.port() == 0 || overlay.port() == port {
                 return Err("The upstream RPC relay port must differ from validator P2P".into());
             }
@@ -156,7 +228,7 @@ fn verify_coordinator(raw: &[u8], expected_pin: &str, scope: &Value) -> Result<(
             .all(|field| doc[*field].is_string() && doc[*field] == scope[*field])
     {
         return Err(
-            "Gateway policy differs from the pinned coordinator account, HTTPS origins, or CA"
+            "Sentry policy differs from the pinned coordinator account, HTTPS origins, or CA"
                 .into(),
         );
     }
@@ -170,7 +242,7 @@ fn inputs(
     coordinator_pin: &str,
     locator_pin: &str,
 ) -> Result<Inputs, String> {
-    let raw = read(&folder.join("gateway-access.json"), 16384, false)?;
+    let raw = read(&folder.join("sentry-access.json"), 16384, false)?;
     let scope = json_bytes(&raw)?;
     let now = unix_now()?;
     if scope.as_object().is_none_or(|map| map.len() != 11)
@@ -183,7 +255,7 @@ fn inputs(
             .is_none_or(|expires| expires <= now)
     {
         return Err(
-            "Select the exact unexpired gateway policy scope for this bootstrapped host".into(),
+            "Select the exact unexpired sentry policy scope for this bootstrapped host".into(),
         );
     }
     let scope_pin = hash(&raw);
@@ -194,7 +266,7 @@ fn inputs(
     )?;
     let profile_raw = read(&folder.join("network-provisioning.json"), 16384, false)?;
     if scope["network_profile_sha256"] != hash(&profile_raw) {
-        return Err("Gateway profile bytes differ from the policy scope".into());
+        return Err("Sentry profile bytes differ from the policy scope".into());
     }
     let profile = json_bytes(&profile_raw)?;
     read_origin(folder, &profile, &scope)?;
@@ -205,12 +277,12 @@ fn inputs(
             .as_str()
             .is_some_and(|origin| origin.starts_with("https://"))
     {
-        return Err("Gateway policy needs its exact coordinator HTTPS origin and CA".into());
+        return Err("Sentry policy needs its exact coordinator HTTPS origin and CA".into());
     }
     let locator = read(&folder.join("credential-locator.json"), 16384, true)?;
     let coordinator = vpn_credential::public_review(&locator, coordinator_pin, Some(locator_pin))?;
     let scope_raw =
-        String::from_utf8(raw.to_vec()).map_err(|_| "Gateway policy scope must be UTF8")?;
+        String::from_utf8(raw.to_vec()).map_err(|_| "Sentry policy scope must be UTF8")?;
     Ok(Inputs {
         scope_raw,
         scope_pin,
@@ -229,8 +301,8 @@ import base64,sys
 try:
     wire=decode(sys.stdin.buffer.read(256*1024+1))
     ca=base64.b64decode(wire['ca'],validate=True)
-    scope=gateway_access_scope(wire['scope'].encode(),wire['scope_pin'],ca,int(time.time()))
-    flow=GatewayAccess(scope,HttpsProvider(scope,ca,wire['token']).request)
+    scope=sentry_access_scope(wire['scope'].encode(),wire['scope_pin'],ca,int(time.time()))
+    flow=SentryAccess(scope,HttpsProvider(scope,ca,wire['token']).request)
     if wire['review_sha256'] is None:
         plan=flow.review()
         output={'plan':plan,'sha256':hashlib.sha256(encode(plan)).hexdigest()}
@@ -289,9 +361,9 @@ async fn exchange(
         .map_err(|_| "Native coordinator exchange is unavailable")?;
     drop(credential);
     let failure = if review.is_some() {
-        "Gateway policy outcome is unavailable. Review the original named resources before retrying."
+        "Sentry policy outcome is unavailable. Review the original named resources before retrying."
     } else {
-        "The NetBird account, gateway groups, or policies could not be verified. No policy write was requested."
+        "The NetBird account, sentry groups, or policies could not be verified. No policy write was requested."
     };
     tokio::time::timeout(Duration::from_secs(180), async {
         let mut stdin = child.stdin.take().ok_or(failure)?;
@@ -311,24 +383,46 @@ async fn exchange(
     .map_err(|_| failure.to_string())?
 }
 
-fn export(input: &Inputs, result: &Value, folder: &Path) -> Result<Value, String> {
-    if result["schema"] != "nodenetwork-gateway-access-result-v1"
+fn validate_export(input: &Inputs, result: &Value) -> Result<(), String> {
+    if !exact(result, &["schema", "review", "provider_policy"])
+        || result["schema"] != "nodenetwork-sentry-access-result-v1"
         || result["review"]["scope_sha256"] != input.scope_pin
     {
-        return Err("Gateway policy receipt does not match the native scope".into());
+        return Err("Sentry policy receipt does not match the native scope".into());
     }
     let provider = &result["provider_policy"];
-    if provider["profile"] != crate::gateway_vpn::PROFILE
+    if !exact(
+        provider,
+        &[
+            "version",
+            "profile",
+            "api_origin",
+            "management_origin",
+            "account_id",
+            "ca_sha256",
+            "expires_at",
+            "network_binding",
+            "required_gateway_tcp",
+            "auto_groups",
+        ],
+    ) || provider["version"] != 1
+        || provider["profile"] != crate::gateway_vpn::SENTRY_PROFILE
         || provider["network_binding"] != input.scope["network_binding"]
         || provider["required_gateway_tcp"] != input.scope["required_gateway_tcp"]
         || provider["expires_at"] != input.scope["expires_at"]
         || !COORDINATOR_FIELDS
             .iter()
             .all(|field| provider[*field] == input.scope[*field])
-        || provider["auto_groups"] != json!([result["review"]["gateway_group"]["id"]])
+        || provider["auto_groups"] != json!([result["review"]["sentry_group"]["id"]])
     {
-        return Err("Gateway provider export differs from the verified restricted rule".into());
+        return Err("Sentry provider export differs from the verified restricted rule".into());
     }
+    Ok(())
+}
+
+fn export(input: &Inputs, result: &Value, folder: &Path) -> Result<Value, String> {
+    validate_export(input, result)?;
+    let provider = &result["provider_policy"];
     let provider_raw = provider.to_string();
     let provider_pin = hash(provider_raw.as_bytes());
     let mut locator = json_bytes(&input.locator)?;
@@ -336,10 +430,10 @@ fn export(input: &Inputs, result: &Value, folder: &Path) -> Result<Value, String
     let locator_raw = Zeroizing::new(locator.to_string());
     let locator_pin = hash(locator_raw.as_bytes());
     let mut profile = input.profile.clone();
-    profile["gateway"]["vpn_provider_sha256"] = json!(provider_pin);
-    profile["gateway"]["vpn_credential_locator_sha256"] = json!(locator_pin);
+    profile["sentry"]["vpn_provider_sha256"] = json!(provider_pin);
+    profile["sentry"]["vpn_credential_locator_sha256"] = json!(locator_pin);
     let profile_raw = profile.to_string();
-    let folder = folder.join(format!("gateway-vpn-{}", &input.scope_pin[..16]));
+    let folder = folder.join(format!("sentry-vpn-{}", &input.scope_pin[..16]));
     std::fs::create_dir(&folder)
         .or_else(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
@@ -348,9 +442,9 @@ fn export(input: &Inputs, result: &Value, folder: &Path) -> Result<Value, String
                 Err(error)
             }
         })
-        .map_err(|_| "Cannot create the approved gateway VPN export directory")?;
+        .map_err(|_| "Cannot create the approved sentry VPN export directory")?;
     if !std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) {
-        return Err("Gateway VPN export directory is not a real directory".into());
+        return Err("Sentry VPN export directory is not a real directory".into());
     }
     for (name, raw) in [
         ("provider.json", provider_raw.as_bytes()),
@@ -370,22 +464,22 @@ fn export(input: &Inputs, result: &Value, folder: &Path) -> Result<Value, String
             Ok(mut f) => f
                 .write_all(raw)
                 .and_then(|_| f.sync_all())
-                .map_err(|_| "Gateway VPN export was interrupted")?,
+                .map_err(|_| "Sentry VPN export was interrupted")?,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 if read(&path, 128 * 1024, true)?.as_slice() != raw {
                     return Err(
-                        "An existing gateway VPN export differs. Choose another output folder."
+                        "An existing sentry VPN export differs. Choose another output folder."
                             .into(),
                     );
                 }
             }
-            Err(_) => return Err("Cannot write the gateway VPN export".into()),
+            Err(_) => return Err("Cannot write the sentry VPN export".into()),
         }
     }
     Ok(
-        json!({"version": 1, "ok": true, "result": {"schema": "nodenetwork-gateway-vpn-export-v1",
+        json!({"version": 1, "ok": true, "result": {"schema": "nodenetwork-sentry-vpn-export-v1",
         "profile_sha256": hash(profile_raw.as_bytes()), "provider_sha256": provider_pin,
-        "credential_locator_sha256": locator_pin, "gateway_group_id": result["review"]["gateway_group"]["id"],
+        "credential_locator_sha256": locator_pin, "sentry_group_id": result["review"]["sentry_group"]["id"],
         "upstream_group_id": result["review"]["upstream_group"]["id"], "policy_id": result["review"]["relay_policy"]["id"]}}),
     )
 }
@@ -410,7 +504,7 @@ async fn confirm(
             .blocking_show()
     })
     .await
-    .map_err(|_| "Native gateway policy review was interrupted".into())
+    .map_err(|_| "Native sentry policy review was interrupted".into())
 }
 
 pub(super) async fn configure(
@@ -418,14 +512,15 @@ pub(super) async fn configure(
     app: tauri::AppHandle,
     target: Target,
 ) -> Result<Option<Value>, String> {
+    target.validate()?;
     if !cfg!(all(debug_assertions, unix)) || target.kind != "remote" || target.guest.is_some() {
         return Err(
-            "Gateway policy configuration requires a pinned remote host in engineering Portal"
+            "Sentry policy configuration requires a pinned remote host in engineering Portal"
                 .into(),
         );
     }
     let coordinator_pin = option_env!("SYNERGY_NODENETWORK_GATEWAY_VPN_COORDINATOR_SHA256")
-        .ok_or("This build has no independently approved NetBird gateway policy coordinator")?;
+        .ok_or("This build has no independently approved NetBird sentry policy coordinator")?;
     let locator_pin = option_env!("SYNERGY_NODENETWORK_GATEWAY_VPN_COORDINATOR_LOCATOR_SHA256")
         .ok_or("This build has no independently approved NetBird coordinator credential locator")?;
     let control = node_controller::control_directory(
@@ -441,7 +536,7 @@ pub(super) async fn configure(
             .dialog()
             .file()
             .set_parent(&selection)
-            .set_title("Select the approved gateway policy scope and origin folder")
+            .set_title("Select the approved sentry policy scope and origin folder")
             .blocking_pick_folder()
         else {
             return Ok(None);
@@ -450,7 +545,7 @@ pub(super) async fn configure(
             .dialog()
             .file()
             .set_parent(&selection)
-            .set_title("Select the export parent for the verified gateway VPN profile")
+            .set_title("Select the export parent for the verified sentry VPN profile")
             .blocking_pick_folder()
         else {
             return Ok(None);
@@ -458,14 +553,14 @@ pub(super) async fn configure(
         Ok::<_, String>(Some((
             input
                 .into_path()
-                .map_err(|_| "Select a local gateway policy scope folder")?,
+                .map_err(|_| "Select a local sentry policy scope folder")?,
             output
                 .into_path()
-                .map_err(|_| "Select a local gateway policy output parent")?,
+                .map_err(|_| "Select a local sentry policy output parent")?,
         )))
     })
     .await
-    .map_err(|_| "Gateway policy selection was interrupted")??;
+    .map_err(|_| "Sentry policy selection was interrupted")??;
     let Some((folder, output)) = folders else {
         return Ok(None);
     };
@@ -477,7 +572,7 @@ pub(super) async fn configure(
         selected.scope_pin, selected.locator_pin);
     if !confirm(
         &window,
-        "Review gateway-only VPN access",
+        "Review sentry-only VPN access",
         "Read coordinator inventory",
         message,
     )
@@ -490,9 +585,9 @@ pub(super) async fn configure(
         .path()
         .app_local_data_dir()
         .map_err(|_| "Native app state unavailable")?
-        .join("nodenetwork-gateway-vpn-policy");
+        .join("nodenetwork-sentry-vpn-policy");
     std::fs::create_dir_all(&state)
-        .map_err(|_| "Cannot prepare gateway policy reconciliation state")?;
+        .map_err(|_| "Cannot prepare sentry policy reconciliation state")?;
     let reviewed = {
         let _serial = crate::vpn_enrollment::SERIAL.lock().await;
         exchange(&selected, &control, &state, None).await?
@@ -500,15 +595,15 @@ pub(super) async fn configure(
     let review_pin = reviewed["sha256"]
         .as_str()
         .filter(|pin| hash(reviewed["plan"].to_string().as_bytes()) == *pin)
-        .ok_or("Gateway policy review digest differs")?;
+        .ok_or("Sentry policy review digest differs")?;
     if reviewed["plan"]["scope_sha256"] != selected.scope_pin {
-        return Err("Coordinator review did not match the exact gateway policy scope".into());
+        return Err("Coordinator review did not match the exact sentry policy scope".into());
     }
-    let message = format!("Coordinator {}\nTarget {}\n\n{}\n\nReview SHA-256: {review_pin}\n\nCreate only missing dedicated groups and one directional TCP policy to this upstream. The gateway group must be empty. No key is issued. Existing resources are observed for reconciliation.",
+    let message = format!("Coordinator {}\nTarget {}\n\n{}\n\nReview SHA-256: {review_pin}\n\nCreate only missing dedicated groups and one directional TCP policy to this upstream. The sentry group must be empty. No key is issued. Existing resources are observed for reconciliation.",
                           selected.scope["api_origin"], target.label(), reviewed["plan"]);
     if !confirm(
         &window,
-        "Apply gateway-only VPN policy",
+        "Apply sentry-only VPN policy",
         "Apply reviewed VPN policy once",
         message,
     )
@@ -517,7 +612,7 @@ pub(super) async fn configure(
         return Ok(None);
     }
     if selected.scope["expires_at"].as_u64().unwrap_or(0) <= unix_now()? {
-        return Err("Gateway policy approval expired during the native review".into());
+        return Err("Sentry policy approval expired during the native review".into());
     }
     let _serial = crate::vpn_enrollment::SERIAL.lock().await;
     let verified = exchange(&selected, &control, &state, Some(review_pin)).await?;
@@ -570,5 +665,73 @@ mod tests {
             scope_target(&original, "key"),
             scope_target(&original, "other key")
         );
+    }
+
+    fn profile() -> Value {
+        json!({"schema":"synergy-network-provisioning-v1","profile_id":"sentry-draft","network_name":"Fixture",
+            "network_id":"signed-network","chain_id":14002,"node_name":"sentry-one","role":"sentry",
+            "genesis_hash":"a".repeat(64),"origin":{},"sentry":{"listen":"1.1.1.1:8551","gateway_ip":"8.8.8.8",
+            "validator_address":"synv1fixture","validator_rpc_port":8551,"vpn_provider_sha256":null,
+            "vpn_credential_locator_sha256":null}})
+    }
+
+    #[test]
+    fn draft_requires_the_actual_sentry_role_and_no_prior_or_extra_authority() {
+        let original = profile();
+        assert!(draft(&original).is_ok());
+        for role in ["rpc_gateway", "validator", "rpc_sentry"] {
+            let mut foreign = original.clone();
+            foreign["role"] = json!(role);
+            assert!(draft(&foreign).is_err());
+        }
+        for field in ["sentry_vpn_ip", "private_key", "auto_groups"] {
+            let mut foreign = original.clone();
+            foreign["sentry"][field] = json!("unapproved");
+            assert!(draft(&foreign).is_err());
+        }
+        for field in ["vpn_provider_sha256", "vpn_credential_locator_sha256"] {
+            let mut bound = original.clone();
+            bound["sentry"][field] = json!("a".repeat(64));
+            assert!(draft(&bound).is_err());
+        }
+    }
+
+    #[test]
+    fn export_cannot_turn_sentry_policy_into_gateway_or_foreign_provider_authority() {
+        let scope = json!({"version":1,"profile":PROFILE,"api_origin":"https://vpn.example","management_origin":"https://vpn.example",
+            "account_id":"account","ca_sha256":"a".repeat(64),"expires_at":2000,
+            "network_binding":{"network_id":"signed-network","chain_id":14002,"formation_sha256":"b".repeat(64)},
+            "required_gateway_tcp":{"ip":"10.1.1.2","port":8551}});
+        let input = Inputs {
+            scope_raw: scope.to_string(),
+            scope_pin: "c".repeat(64),
+            coordinator_pin: "d".repeat(64),
+            scope: scope.clone(),
+            profile: profile(),
+            ca: Zeroizing::new(vec![1]),
+            locator: Zeroizing::new(vec![1]),
+            locator_pin: "e".repeat(64),
+            coordinator: json!({}),
+        };
+        let mut provider = scope.clone();
+        provider.as_object_mut().unwrap().remove("target_sha256");
+        provider["profile"] = json!(crate::gateway_vpn::SENTRY_PROFILE);
+        provider["auto_groups"] = json!(["dedicated-sentry"]);
+        let result = json!({"schema":"nodenetwork-sentry-access-result-v1","review":{"scope_sha256":input.scope_pin,
+            "sentry_group":{"id":"dedicated-sentry"}},"provider_policy":provider});
+        assert!(validate_export(&input, &result).is_ok());
+        for (field, value) in [
+            ("profile", json!(crate::gateway_vpn::PROFILE)),
+            ("account_id", json!("foreign-account")),
+            ("required_gateway_tcp", json!({"ip":"10.1.1.3","port":8551})),
+            ("auto_groups", json!(["All"])),
+        ] {
+            let mut foreign = result.clone();
+            foreign["provider_policy"][field] = value;
+            assert!(validate_export(&input, &foreign).is_err(), "{field}");
+        }
+        let mut secret = result.clone();
+        secret["provider_policy"]["token"] = json!("must-not-export");
+        assert!(validate_export(&input, &secret).is_err());
     }
 }

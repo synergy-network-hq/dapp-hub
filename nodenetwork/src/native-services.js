@@ -4,6 +4,10 @@ import {isTauri,invoke} from "@tauri-apps/api/core";
 import {parseRequestHistory} from './request-history.js';
 import {genesisStageLocalReview} from './genesis-stage-files.js';
 import {verifyIdentityRequest} from './identity-evidence.js';
+export async function restoreNodeNetworkControl(target){
+ if(!isTauri())throw Error('Gateway management restoration requires the native Portal app.');
+ return invoke('portal_nodenetwork_restore_control',{target});
+}
 export async function nodeNetworkRequests(){
  if(!isTauri())throw Error('Local request history requires the native Portal app. No native history has been read.');
  return parseRequestHistory(await invoke('portal_nodenetwork_requests'));
@@ -84,6 +88,17 @@ export async function nodeNetworkReviewOperatorKey(target=null){
   || reply.canonicalSha256.length!==64 || /[^0-9a-f]/.test(reply.canonicalSha256)) throw Error('The native public key inspection returned an unsupported result.');
  return reply.canonicalSha256;
 }
+export async function nodeNetworkReviewValidatorIdentity() {
+ if (!isTauri()) throw Error('Open the native Portal app to review a validator public identity.');
+ const reply = await invoke('portal_nodenetwork_review_validator_identity');
+ if (reply === null) return null;
+ if (!reply || Object.keys(reply).length !== 2 || typeof reply.address !== 'string'
+  || !/^synv1[0-9a-fA-F]{40}$/.test(reply.address) || typeof reply.publicKeyKeccak256 !== 'string'
+  || !/^[0-9a-f]{64}$/.test(reply.publicKeyKeccak256)) {
+  throw Error('The native validator identity review returned an unsupported result.');
+ }
+ return reply;
+}
 export async function nodeNetworkBootstrap(target,operator,parameters,networkProfile=null){
  if(!isTauri())throw Error('Target bootstrap requires the native Portal app.');
  const args={target,operator,parameters};
@@ -132,7 +147,7 @@ export async function exportNodeNetworkPublicArtifact(target,kind,expectedAddres
 // Survives controller component remounts; does not replace native grants or locks.
 let changePending=false;
 async function withNodeChange(task){if(changePending)throw Error('A NodeNetwork change is still pending. Wait for its result and inspect the target before repeating an uncertain operation.');changePending=true;try{return await task();}finally{changePending=false;}}
-const readOperations=new Set(['chain1266_retirement_status','chain1266_relocation_records_status','chain1266_relocation_status','legacy_gateway_service_status','gateway_vpn_preflight','gateway_target_configuration','upgrade_native_preflight','operator_auth_status','gateway_admission_status','gateway_admission_export','gateway_admission_reconcile','gateway_admission_preflight','network_formation_status','authorization_status','target','inventory','health','install_preflight','identity_preflight','identity_status','formation_preflight','formation_status','formation_export','genesis_binding_preflight','upgrade_preflight','recovery_preflight','uninstall_preflight','vpn_status','vpn_stop_status','vpn_resume_status','boot_policy_status','vpn_diagnostics','diagnostics','genesis_stage_preflight']);
+const readOperations=new Set(['r1_identity_preview','r1_identity_status','r1_identity_proof_result','r1_identity_rebind_result','validator_admission_status','gateway_start_not_applied','sentry_status','sentry_install_preflight','sentry_commission_preflight','sentry_vpn_preflight','gateway_route_preflight','gateway_route_status','validator_ingress_preflight','validator_ingress_status','legacy_sentry_plan','chain1266_retirement_status','chain1266_relocation_records_status','chain1266_relocation_status','legacy_gateway_service_status','gateway_vpn_preflight','gateway_target_configuration','upgrade_native_preflight','operator_auth_status','gateway_admission_status','gateway_admission_export','gateway_admission_reconcile','gateway_admission_preflight','network_formation_status','authorization_status','target','inventory','health','install_preflight','identity_preflight','identity_status','formation_preflight','formation_status','formation_export','genesis_binding_preflight','upgrade_preflight','recovery_preflight','uninstall_preflight','vpn_status','vpn_stop_status','vpn_resume_status','boot_policy_status','vpn_diagnostics','diagnostics','genesis_stage_preflight']);
 
 
 export async function stageNodeNetworkSignedGenesis(target,expectedAddress){
@@ -179,7 +194,7 @@ export async function stageNodeNetworkUpdate(target){
 
 export async function nodeNetworkVpn(target,operation){
  if(!isTauri())throw Error('VPN provider authorization requires the native Portal app.');
- if(!['enroll','reconcile','revoke','retire','cancel_unused','gateway_access'].includes(operation))throw Error('Unsupported VPN action.');
+ if(!['enroll','reconcile','revoke','retire','cancel_unused','inspect','renew','renew_status','renew_inspect','renew_cancel_unused'].includes(operation))throw Error('Unsupported VPN action.');
  const reply=await withNodeChange(()=>invoke('portal_nodenetwork_vpn',{target,operation}));
  if(reply===null)return null;
  if(reply?.version!==1||typeof reply.ok!=='boolean')throw Error('Invalid native VPN response.');
@@ -305,4 +320,25 @@ export async function nodeNetworkConsensus(target,operation,value=null){
  if(operation==='transaction')consensusTransactionSelector(value);else if(!['telemetry','finality','epoch'].includes(operation)||(operation==='telemetry'?value!==null:!Number.isSafeInteger(value)||value<=0))throw Error('Unsupported consensus observation.');
  const view=consensusObservation(await invoke('portal_nodenetwork_consensus',{target,operation,value}));
  if(operation==='transaction'&&(view.evidence?.kind!=='transaction'||['transaction_id','sender','receiver','height'].some(k=>view.evidence.selector[k]!==value[k])))throw Error('Transaction observation differs from the exact requested selector.');return view;
+}
+
+export async function restoreGatewayMetadata(target){
+ if(!isTauri())throw Error('Gateway metadata repair requires the authenticated native Portal.');
+ return invoke('portal_nodenetwork_restore_gateway_metadata',{target});
+}
+
+export async function nodeNetworkObserveUpgrade(target,selection,complete=false){
+ if(!isTauri())throw Error('Exact upgrade observation requires native Portal.');
+ return invoke('portal_nodenetwork_observe_upgrade',{target,releaseId:selection.release_id,manifestSha256:selection.manifest_sha256,complete});
+}
+
+export async function nodeNetworkIdentityProofFile(target,operation){
+ if(!isTauri()||!['r1_identity_prove','r1_identity_rebind','r1_identity_proof_result','r1_identity_rebind_result'].includes(operation))throw Error('Open the native validator identity workflow.');
+ const reply=await withNodeChange(()=>invoke('portal_nodenetwork_identity_proof',{target,operation}));
+ if(reply===null)return null;
+ if(reply?.version===1&&reply.ok===true&&reply.result===null&&operation.endsWith('_result'))
+  throw Error('No durable completion exists for this exact original identity operation. Nothing was signed or retried.');
+ if(reply?.version!==1||reply.ok!==true||typeof reply.result!=='string'||!reply.result||reply.result.length>1398104)
+  throw Error('Original identity result was not confirmed. Read the original operation before continuing.');
+ return reply.result;
 }

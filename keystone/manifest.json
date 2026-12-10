@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "keystone",
   "name": "Keystone",
-  "desc": "Governance, proposals, voting and treasury governance",
+  "desc": "Follow proposals, votes and treasury decisions.",
   "audience": "Everyone",
   "status": "available",
   "publisher": "Synergy Network",

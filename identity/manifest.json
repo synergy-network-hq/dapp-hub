@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "identity",
   "name": "Identity",
-  "desc": "SynID/UMA profile and identity management",
+  "desc": "Manage your Synergy profile and identity.",
   "audience": "Everyone",
   "status": "coming-soon",
   "publisher": "Synergy Network",

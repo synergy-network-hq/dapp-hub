@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "relay",
   "name": "Relay",
-  "desc": "DEX, swaps, liquidity and cross-chain liquidity",
+  "desc": "Explore token swaps and liquidity across networks.",
   "audience": "Users / DeFi",
   "status": "available",
   "publisher": "Synergy Network",

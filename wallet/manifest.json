@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "wallet",
   "name": "Wallet",
-  "desc": "Assets, accounts, transactions, identity and authorization",
+  "desc": "View accounts, balances and transaction history.",
   "audience": "Everyone",
   "status": "available",
   "publisher": "Synergy Network",

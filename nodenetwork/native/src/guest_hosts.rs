@@ -126,6 +126,10 @@ pub(crate) fn status(value: &Value, guest_id: &str) -> Result<Value, String> {
     } else {
         require(value["ssh_identity_verified"] == false || value["removed"] == true)?;
     }
+    if value.get("removal_request_sha256").is_some(){
+        let removed=Request{version:1,operation:"guest_remove".into(),parameters:json!({"guest_id":guest_id})};
+        require(value["exists"]==false&&value["removed"]==true&&value["removal_request_sha256"]==removed.approval_id())?;
+    }
     let mut safe = json!({"schema":"nodenetwork-guest-status-v1","guest_id":guest_id,"exists":value["exists"],"validator_installed":false,"ssh_identity_verified":value["ssh_identity_verified"]==true});
     for field in [
         "phase",
@@ -138,6 +142,7 @@ pub(crate) fn status(value: &Value, guest_id: &str) -> Result<Value, String> {
         "guest_os_reachability_verified",
         "vpn_enrolled",
         "removed",
+        "removal_request_sha256",
         "runtime_version", "resume_sequence", "resume_request_sha256", "resume_verified",
         "stop_verified", "stop_request_sha256", "stopped_resume_request_sha256",
     ] {
@@ -171,6 +176,23 @@ fn reconcile_stopped(base:&std::path::Path,target:&Target,current:&Value,guest_i
         let prior=resume_request(current,guest_id,sequence);prior.validate()?;
         require(current["resume_request_sha256"]==prior.approval_id()&&current["stopped_resume_request_sha256"]==prior.approval_id())?;
         request_journal::reconcile_guest_stopped(base,&target.journal_identity(),&prior.approval_id(),&stop.approval_id())?;
+    }
+    Ok(())
+}
+
+fn removed_proof(target:&Target,current:&Value,guest_id:&str)->Result<Option<String>,String>{
+    if current.get("removal_request_sha256").is_none(){return Ok(None)}
+    let request=Request{version:1,operation:"guest_remove".into(),parameters:json!({"guest_id":guest_id})};
+    require(target.kind=="remote"&&target.guest.is_none()&&target.host.as_deref()==Some("73.79.66.255")&&target.port.unwrap_or(22)==5619&&target.root=="/opt/synergy"
+        &&guest_id=="validator-05"&&current["schema"]=="nodenetwork-guest-status-v1"&&current["guest_id"]==guest_id
+        &&current["exists"]==false&&current["removed"]==true&&current["validator_installed"]==false&&current["ssh_identity_verified"]==false
+        &&current["removal_request_sha256"]==request.approval_id())?;
+    Ok(Some(request.approval_id()))
+}
+fn reconcile_removed(base:&std::path::Path,target:&Target,current:&mut Value,guest_id:&str)->Result<(),String>{
+    if let Some(digest)=removed_proof(target,current,guest_id)?{
+        request_journal::reconcile_verified(base,&target.journal_identity(),"guest_remove",&digest)?;
+        current["removal_verified"]=json!(true);
     }
     Ok(())
 }
@@ -232,7 +254,8 @@ pub async fn portal_nodenetwork_guest(
             "Target refused guest attribution; verify its approved master and host policy".into(),
         );
     }
-    let current = status(&observed["result"], &guest_id)?;
+    let mut current = status(&observed["result"], &guest_id)?;
+    reconcile_removed(&base,&target,&mut current,&guest_id)?;
     if operation=="connection"{
         let code=crate::managed_guest::connection_probe(&target,&current,&control).await?;
         return Ok(Some(connection_report(&guest_id,Some(&current),code)));
@@ -348,7 +371,8 @@ pub async fn portal_nodenetwork_guest(
             "Guest operation refused or uncertain; read attributed status before proceeding".into(),
         );
     }
-    let observed=status(&reply["result"], &guest_id)?;
+    let mut observed=status(&reply["result"], &guest_id)?;
+    reconcile_removed(&base,&target,&mut observed,&guest_id)?;
     reconcile_stopped(&base,&target,&observed,&guest_id)?;
     Ok(Some(observed))
 }
@@ -418,6 +442,26 @@ mod tests {
         v["ssh_host_public_key"] = json!("ssh-ed25519 AAAA");
         v["ssh_host_fingerprint"] = json!("SHA256:forged");
         assert!(status(&v, "fifth").is_err());
+    }
+    #[test]
+    fn removal_reconciliation_requires_exact_retired_guest_host_and_consumed_request() {
+        let target=Target{kind:"remote".into(),host:Some("73.79.66.255".into()),port:Some(5619),root:"/opt/synergy".into(),guest:None};
+        let request=Request{version:1,operation:"guest_remove".into(),parameters:json!({"guest_id":"validator-05"})};
+        let value=json!({"schema":"nodenetwork-guest-status-v1","guest_id":"validator-05","exists":false,"removed":true,"validator_installed":false,"ssh_identity_verified":false,"removal_request_sha256":request.approval_id(),"unexpected_secret":"never expose"});
+        let safe=status(&value,"validator-05").unwrap();
+        assert!(safe.get("unexpected_secret").is_none());
+        assert_eq!(removed_proof(&target,&safe,"validator-05").unwrap(),Some(request.approval_id()));
+        for (field,bad) in [("exists",json!(true)),("removed",json!(false)),("validator_installed",json!(true)),("ssh_identity_verified",json!(true)),("removal_request_sha256",json!("f".repeat(64))),("guest_id",json!("other")),("schema",json!("foreign"))] {
+            let mut wrong=safe.clone();wrong[field]=bad;
+            assert!(removed_proof(&target,&wrong,"validator-05").is_err(),"{field}");
+        }
+        for change in 0..4 {
+            let mut wrong=target.clone();match change{0=>wrong.host=Some("foreign".into()),1=>wrong.port=Some(22),2=>wrong.root="/other".into(),_=>wrong.kind="local".into()};
+            assert!(removed_proof(&wrong,&safe,"validator-05").is_err());
+        }
+        assert!(removed_proof(&target,&safe,"other").is_err());
+        let legacy=json!({"schema":"nodenetwork-guest-status-v1","guest_id":"validator-05","exists":false,"removed":true});
+        assert_eq!(removed_proof(&target,&status(&legacy,"validator-05").unwrap(),"validator-05").unwrap(),None);
     }
     #[test] fn boot_categories_are_closed_bounded_and_never_raw(){
         let mut value=json!({"schema":"nodenetwork-guest-boot-diagnostics-v1","guest_id":"fifth","request_sha256":"a".repeat(64),"runtime_version":2,"sampled_bytes":42,"log_size_bytes":42,"mutation_performed":false,"categories":{"firmware_started":true,"boot_device_attempted":true,"boot_device_failed":false,"firmware_asset_missing":false,"kernel_started":true,"cloud_init_observed":true,"ssh_started":false,"ssh_failed":false,"kernel_panic":false,"login_prompt":true}});

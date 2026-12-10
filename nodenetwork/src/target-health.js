@@ -16,7 +16,7 @@ export function nodeServiceActionObservation(operation,value) {
 export function serviceActionLabel(operation,state) {
  const verb={start:'Start',stop:'Stop',restart:'Restart'}[operation];
  if(!verb)return null;
- return `${verb} ${state?.installed_role==='rpc_gateway'?'gateway relay':state?.installed_role==='validator'?'validator':'selected service'}`;
+ return `${verb} ${state?.installed_role==='rpc_gateway'?'gateway relay':state?.installed_role==='sentry'?'Sentry forwarder':state?.installed_role==='validator'?'validator':'selected service'}`;
 }
 
 export function gatewayHealthObservation(v){
@@ -31,7 +31,7 @@ export function gatewayHealthObservation(v){
 }
 
 export function nodeServiceRegistrationObservation(value) {
- if(fieldCount(value,4)&&value.schema==='nodenetwork-service-registration-v1'&&value.services_started===false&&value.boot_enabled===false&&Array.isArray(value.services)&&[['node','vpn'],['node','vpn','canary-rpc-relay']].some(ids=>JSON.stringify(ids)===JSON.stringify(value.services)))return {services:[...value.services]};
+ if(fieldCount(value,4)&&value.schema==='nodenetwork-service-registration-v1'&&value.services_started===false&&value.boot_enabled===false&&Array.isArray(value.services)&&[['node','vpn'],['node','vpn','canary-rpc-relay'],['rpc-sentry','vpn']].some(ids=>JSON.stringify(ids)===JSON.stringify(value.services)))return {services:[...value.services]};
  const registered=value?.registered;
  const expected=['/etc/systemd/system/synergy-node.service','/etc/systemd/system/synergy-vpn.service'];
  if (!fieldCount(value,3) || value.services_started !== false || value.boot_enabled !== false
@@ -47,6 +47,14 @@ export function nodeServiceRegistrationObservation(value) {
 // service count/readiness or additional caller fields as a validator denominator.
 export function targetHealthObservation(value) {
  if(value?.schema==='nodenetwork-gateway-health-v1')return gatewayHealthObservation(value);
+ if(value?.schema==='nodenetwork-sentry-health-v1'){
+  if(!fieldCount(value,7)||value.role!=='sentry'||typeof value.commissioned!=='boolean'
+   ||!fieldCount(value.forwarder,2)||!Number.isSafeInteger(value.forwarder.pid)||value.forwarder.pid<0
+   ||value.forwarder.pid===1||value.forwarder.active!==(value.forwarder.pid>1)
+   ||!fieldCount(value.vpn,3)||!['connected','retired','server_bound'].every(k=>typeof value.vpn[k]==='boolean')
+   ||value.consensus_started!==false||value.finality_inferred!==false)throw Error('Unsupported Sentry service health evidence.');
+  return value;
+ }
  const unsupported = 'The selected controller returned unsupported service health evidence.';
  if (!fieldCount(value, 2) || value.schema_version !== 1
   || !Array.isArray(value.services) || value.services.length > 128) {

@@ -13,11 +13,19 @@ struct RuntimeProfileApproval {
 }
 #[derive(Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
+struct R1ReleaseApproval {
+ authorization_sha256:String,
+ release_acceptance_document:String,
+}
+#[derive(Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Initial {
  document: String,
  operator: String,
  #[serde(default, skip_serializing_if="Option::is_none")]
  profile_approval: Option<RuntimeProfileApproval>,
+ #[serde(default,skip_serializing_if="Option::is_none")]
+ r1_release_approval:Option<R1ReleaseApproval>,
 }
 impl Initial {
     fn continuation_origin<'a>(&'a self, initial_sha256: &'a str) -> authorization::ContinuationOrigin<'a> {
@@ -71,11 +79,25 @@ fn initial_path(base:&Path,target:&Target)->Result<PathBuf,String>{
 fn initial(base:&Path,target:&Target)->Result<(Initial,Value),String>{
  let raw=read(&initial_path(base,target)?,100*1024)?;
  let record:Initial=serde_json::from_slice(&raw).map_err(|_|"Invalid initial native authorization receipt")?;
- let document=if let Some(approval)=&record.profile_approval {
+ if record.profile_approval.is_some()&&record.r1_release_approval.is_some(){return Err("Ambiguous native installation origin".into())}
+ let document=if let Some(approval)=&record.r1_release_approval{
+  authorization::verify_r1_initial(&record.document,target,&approval.authorization_sha256,&approval.release_acceptance_document)?
+ }else if let Some(approval)=&record.profile_approval {
   authorization::verify_runtime_initial(&record.document,target,&approval.authorization_sha256,&approval.profile_sha256)?
  }else{authorization::verify_initial(&record.document,target)?};
  crate::node_bootstrap::validate_operator(&record.operator)?;
  if incarnation(base,&target.journal_identity())?.is_some_and(|pin|pin!=hash(record.document.as_bytes())){return Err("Installation incarnation document differs".into())}Ok((record,document))
+}
+/// Recovery of absent control metadata requires the retained independently
+/// approved origin AND the actual successful installation in this application.
+pub(super) fn gateway_control_restore_origin(base:&Path,target:&Target,control:&Path)->Result<(String,String,Value,Option<PathBuf>),String>{
+ if !cfg!(debug_assertions)||target.kind!="remote"||target.guest.is_some(){return Err("Control restoration requires an approved physical engineering gateway".into())}
+ let(record,doc)=initial(base,target)?;
+ authorization::require_gateway_initial(&doc)?;
+ let install=doc["requests"][0]["request_sha256"].as_str().ok_or("Missing original gateway installation")?;
+ let receipt=crate::request_journal::installed_gateway_origin(base,&target.journal_identity(),install)?;
+ let pin=host_pin(control,&doc)?;
+ Ok((record.operator,record.document,receipt,pin))
 }
 pub(super) fn reinstallation_host_pin(base:&Path,target:&Target,control:&Path)->Result<Option<PathBuf>,String>{
  if !initial_path(base,target)?.exists(){return Ok(None)}let(_,doc)=initial(base,target)?;host_pin(control,&doc)
@@ -120,7 +142,7 @@ pub(super) fn remember(base:&Path,target:&Target,operator:&str,p:&authorization:
  }else{authorization::verify_initial(&p.document,target)?};
  crate::node_bootstrap::validate_operator(operator)?;
  let runtime=profile_approval.is_some();
- let value=serde_json::to_value(Initial{document:p.document.clone(),operator:operator.into(),profile_approval})
+ let value=serde_json::to_value(Initial{document:p.document.clone(),operator:operator.into(),profile_approval,r1_release_approval:None})
   .map_err(|_|"Cannot record the approved network profile")?;
  let path=initial_path(base,target)?;
  if !path.exists()&&!path.is_symlink(){
@@ -210,6 +232,7 @@ pub(super) fn continuation_lock(base:&Path,target:&Target)->Result<ContinuationL
 }
 impl Drop for ContinuationLock{fn drop(&mut self){let _=self.0.unlock();}}
 pub(super) async fn grant(base:&Path,target:&Target,request:&Request,control:&Path,pins:Option<&Value>)->Result<(),String>{
+ if matches!(request.operation.as_str(),"r1_identity_generate"|"r1_identity_prove"|"r1_identity_rebind"){return require_r1_creation_grant(base,target,request,control).await}
  if !cfg!(debug_assertions){return Ok(())} // Normal production still requires its pre-existing independent grant.
  let path=initial_path(base,target)?;if !path.exists(){return Ok(())}
  let transaction=continuation_lock(base,target)?;
@@ -254,7 +277,7 @@ async fn grant_with_gateway_purpose(base:&Path,target:&Target,request:&Request,c
  save(&intent,&saved)?;
  let expected=prepared.sha256.clone();
  let result=authorization::execute(target.clone(),record.operator,prepared,control).await?;
- if result["ok"]!=true||result["result"]["sha256"]!=expected||result["result"]["applied"]!=true||result["result"]["grants_recreated"]!=false{return Err("Exact continuation outcome uncertain or refused; read authorization status, never replay".into())}
+ if result["ok"]!=true||result["result"]["sha256"]!=expected||result["result"]["applied"]!=true||result["result"]["grants_recreated"]!=false{return Err(continuation_refusal(&result))}
  std::fs::remove_file(&intent).map_err(|_|"Continuation succeeded but local confirmation is interrupted; reconcile status")?;Ok(())
 }
 
@@ -725,6 +748,27 @@ pub(super) fn same_update_review(before:&Value,after:&Value)->bool{
  }
 }
 
+fn continuation_refusal(reply:&Value)->String{
+ let pairs=[("engineering_authorization_busy","Engineering authorization lifecycle lock is busy; preserve the original intent and reconcile before retrying"),
+ ("engineering_authorization_refused","Engineering authorization validation or exchange refused; preserve and reconcile the original intent")];
+ if reply.as_object().is_some_and(|v|v.len()==3)&&reply["version"]==1&&reply["ok"]==false&&reply["error"].as_object().is_some_and(|v|v.len()==3){
+  for(code,message)in pairs{if reply["error"]["code"]==code&&reply["error"]["message"]==message{
+   if let Some((phase,reason))=crate::node_bootstrap::authorization_diagnostic(&reply["error"]["diagnostic"]){return format!("{code} at {phase}; reason {reason}; preserve the original intent and reconcile before retrying")}
+  }}
+ }
+ if reply.as_object().is_some_and(|v|v.len()==3)&&reply["version"]==1&&reply["ok"]==false&&reply["error"].as_object().is_some_and(|v|v.len()==2){
+  for(code,message)in pairs{if reply["error"]["code"]==code&&reply["error"]["message"]==message{return format!("{code}: {message}")}}
+ }
+ "Exact continuation outcome uncertain or refused; read authorization status, never replay".into()
+}
+// Only the exact input-free Stop can distinguish a historical identical dispatch.
+fn continuation_stop_issuance(pending:&Value)->Result<Option<u64>,String>{
+ if pending["requests"][0]["operation"]!="stop"{return Ok(None)}
+ let request=Request{version:1,operation:"stop".into(),parameters:json!({})};
+ if pending["artifacts"]!=json!({})||pending["requests"]!=json!([{"operation":"stop","request_sha256":request.approval_id()}]){return Err("Pending Stop authorization is not exact".into())}
+ let at=pending["expires_at"].as_u64().and_then(|v|v.checked_sub(300)).and_then(|v|v.checked_mul(1000)).filter(|v|*v>0).ok_or("Pending Stop issuance time unavailable")?;
+ Ok(Some(at))
+}
 /// Only an input-free ordinary continuation can be proven undispatched and retired.
 pub(super) async fn continuation_recovery(base:&Path,target:&Target,control:&Path)->Result<(String,Value,Option<PathBuf>,String),String>{
  if !cfg!(debug_assertions)||target.kind!="remote"{return Err("Continuation recovery requires an approved remote engineering target".into())}
@@ -741,7 +785,7 @@ pub(super) async fn continuation_recovery(base:&Path,target:&Target,control:&Pat
   ||pending["sequence"].as_u64()!=status["authorization"]["sequence"].as_u64().and_then(|v|v.checked_add(1))
   ||["release_id","manifest_sha256","network_id","chain_id","node_name"].iter().any(|k|pending[k]!=status["selection"][k]){return Err("Pending continuation differs from the exact predecessor or selection".into())}
  let key=pending["requests"][0]["request_sha256"].as_str().ok_or("Pending request identity absent")?;
- let snapshot=crate::request_journal::undispatched_continuation_snapshot(base,&target.journal_identity(),key)?;
+ let snapshot=crate::request_journal::undispatched_continuation_snapshot(base,&target.journal_identity(),key,continuation_stop_issuance(&pending)?)?;
  let context=json!({"initial_sha256":hash(record.document.as_bytes()),"authorization":status["authorization"],"formation_sha256":status["formation_sha256"],"target":doc["target"],"selection":status["selection"],"genesis_pins":status["genesis_pins"],"pending_sha256":hash(raw.as_bytes()),"expires_at":now+120});
  let challenge=hash(json!([context,snapshot,now]).to_string().as_bytes());let wire=json!({"context":context,"pending_json":raw,"challenge":challenge});
  Ok((record.operator,wire,host_pin(control,&doc)?,snapshot))
@@ -755,7 +799,7 @@ pub(super) fn retire_continuation(base:&Path,target:&Target,wire:&Value,proof:&V
  let expected=json!({"schema":"nodenetwork-continuation-not-applied-v1","challenge":wire["challenge"],"pending_sha256":hash(raw.as_bytes()),"request_sha256":key,"parent_sha256":wire["context"]["authorization"]["sha256"],"not_applied":true,"mutation_performed":false});
  if *proof!=expected||wire["context"]["pending_sha256"]!=hash(raw.as_bytes()){return Err("Continuation proof does not match immutable pending intent".into())}
  let directory=folder(base)?;let path=directory.join(format!("continuation-{}.json",hash(target.journal_identity().to_string().as_bytes())));
- crate::request_journal::with_undispatched_continuation(base,&target.journal_identity(),key,snapshot,||{
+ crate::request_journal::with_undispatched_continuation(base,&target.journal_identity(),key,continuation_stop_issuance(&pending)?,snapshot,||{
   if read(&path,65536)?!=raw.as_bytes(){return Err("Pending continuation changed; no local intent released".into())}
   let receipt=directory.join(format!("continuation-not-applied-{}.json",hash(raw.as_bytes())));
   let mut durable=proof.clone();durable.as_object_mut().ok_or("Malformed proof")?.remove("challenge");
@@ -890,8 +934,20 @@ fn save_retirement(path:&Path,value:&Value)->Result<(),String>{
   let wire=json!({"pending_json":raw,"challenge":"b".repeat(64),"context":{"pending_sha256":hash(raw.as_bytes()),"initial_sha256":"c".repeat(64),"authorization":{"sha256":"d".repeat(64)},"expires_at":now+120}});
   let proof=json!({"schema":"nodenetwork-continuation-not-applied-v1","challenge":wire["challenge"],"pending_sha256":wire["context"]["pending_sha256"],"request_sha256":"a".repeat(64),"parent_sha256":"d".repeat(64),"not_applied":true,"mutation_performed":false});
   let directory=folder(&base).unwrap();let path=directory.join(format!("continuation-{}.json",hash(target.journal_identity().to_string().as_bytes())));save(&path,&serde_json::from_str::<Value>(&raw).unwrap()).unwrap();
-  let snapshot=crate::request_journal::undispatched_continuation_snapshot(&base,&target.journal_identity(),&"a".repeat(64)).unwrap();
+  let snapshot=crate::request_journal::undispatched_continuation_snapshot(&base,&target.journal_identity(),&"a".repeat(64),None).unwrap();
   (Cleanup(base),target,wire,proof,snapshot,path)
+ }
+ #[test]fn continuation_reconciliation_stop_boundary_and_closed_refusal(){
+  let request=Request{version:1,operation:"stop".into(),parameters:json!({})};let pending=json!({"artifacts":{},"requests":[{"operation":"stop","request_sha256":request.approval_id()}],"expires_at":1300});
+  assert_eq!(continuation_stop_issuance(&pending).unwrap(),Some(1000000));
+  for field in ["artifacts","requests","expires_at"]{let mut bad=pending.clone();bad[field]=Value::Null;assert!(continuation_stop_issuance(&bad).is_err()||continuation_stop_issuance(&bad).unwrap().is_none());}
+  let mut foreign=pending.clone();foreign["requests"][0]["request_sha256"]=json!("f".repeat(64));assert!(continuation_stop_issuance(&foreign).is_err());
+  for expiry in [0u64,300,u64::MAX]{let mut bad=pending.clone();bad["expires_at"]=json!(expiry);assert!(continuation_stop_issuance(&bad).is_err());}
+  for (code,message)in [("engineering_authorization_busy","Engineering authorization lifecycle lock is busy; preserve the original intent and reconcile before retrying"),("engineering_authorization_refused","Engineering authorization validation or exchange refused; preserve and reconcile the original intent")]{
+   let reply=json!({"version":1,"ok":false,"error":{"code":code,"message":message}});assert_eq!(continuation_refusal(&reply),format!("{code}: {message}"));
+   let mut bad=reply.clone();bad["error"]["detail"]=json!("private");assert!(!continuation_refusal(&bad).contains(code));
+   let mut bad=reply;bad["error"]["message"]=json!("private");assert!(!continuation_refusal(&bad).contains("private"));
+  }
  }
  #[test]fn continuation_reconciliation_retains_not_success_evidence_and_resumes_exact_torn_receipt(){
   let(c,t,w,p,s,path)=fixture();let receipt=path.parent().unwrap().join(format!("continuation-not-applied-{}.json",w["context"]["pending_sha256"].as_str().unwrap()));
@@ -943,4 +999,148 @@ pub(super) fn remember_unused_upgrade(base:&Path,target:&Target,wire:&Value,proo
   let scope=runtime_probe_origin_scope(&doc,&pin,&status).unwrap();assert_eq!(scope["origin_pins"]["transport-root.pub"],pin);assert_eq!(scope["origin_pins"]["network-manifest.json"],pin);
   doc["artifacts"]["commissioning/network/transport-registry.json"]=json!("b".repeat(64));assert!(runtime_probe_origin_scope(&doc,&pin,&status).is_err());
  }
+}
+
+#[cfg(test)]mod authorization_diagnostic_tests{
+ use super::*;
+ #[test]fn stage_refusal_reports_only_allowlisted_phase_and_reason(){
+  let mut reply=json!({"version":1,"ok":false,"error":{"code":"engineering_authorization_refused","message":"Engineering authorization validation or exchange refused; preserve and reconcile the original intent","diagnostic":{"phase":"quiescence","reason":"owned_process_present"}}});
+  assert!(continuation_refusal(&reply).contains("at quiescence; reason owned_process_present"));
+  for (key,value) in [("phase",json!("private-path")),("reason",json!("private-reason")),("raw",json!("private-secret"))]{let mut wrong=reply.clone();wrong["error"]["diagnostic"][key]=value;assert!(!continuation_refusal(&wrong).contains("private"));assert!(!continuation_refusal(&wrong).contains("owned_process_present"));}
+  reply["error"]["extra"]=json!("private");assert!(!continuation_refusal(&reply).contains("quiescence"));
+ }
+}
+
+pub(super) async fn prepare_r1_stage(base:&Path,target:&Target,operator:&str,p:&mut authorization::Prepared,control:&Path)->Result<ContinuationLock,String>{
+ let transaction=continuation_lock(base,target)?;
+ let origin_path=initial_path(base,target)?;
+ if !origin_path.exists()&&!origin_path.is_symlink(){
+  prepare_fresh_r1_stage(base,target,p,control).await?;
+  return Ok(transaction)
+ }
+ let(record,original)=initial(base,target)?;
+ if record.operator!=operator||p.r1_acceptance_sha256.is_none(){return Err("R1 creation requires the original native administrative identity".into())}
+ let reply=execute(base,target.clone(),Request{version:1,operation:"authorization_status".into(),parameters:json!({})},control).await?;
+ let status=&reply["result"];let original_hash=hash(record.document.as_bytes());
+ if reply["ok"]!=true||status["schema"]!="nodenetwork-engineering-authorization-status-v1"
+  ||status["initial_sha256"]!=original_hash||status["target"]!=original["target"]{
+  return Err("R1 creation target has not reconciled its native installation origin".into())
+ }
+ let next:Value=serde_json::from_str(&p.document).map_err(|_|"Invalid reviewed R1 document")?;
+ let selected=&status["selection"];
+ if next["target"]!=original["target"]||["release_id","manifest_sha256","network_id","chain_id","node_name"].iter().any(|k|next[*k]!=selected[*k]){
+  return Err("R1 creation cannot change the installed target, release or network".into())
+ }
+ let sequence=status["authorization"]["sequence"].as_u64().filter(|s|*s>0&&*s<(1u64<<53)-1).ok_or("Missing current authorization sequence")?;
+ let parent=status["authorization"]["sha256"].as_str().filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))).ok_or("Missing current authorization parent")?;
+ if next["sequence"]!=sequence+1{return Err("R1 scope must extend the actual current authorization exactly once".into())}
+ let nic=p.r1_nic_hex.as_ref().ok_or("Missing independently accepted R1 network")?;
+ let expected=json!({"chain_id":next["chain_id"].as_u64().ok_or("Invalid R1 chain")?.to_string(),"nic_hex":nic,"profile_catalog_commitment_hex":p.summary["profile_catalog_commitment_hex"]});
+ if !status["r1_creation_network"].is_null()&&status["r1_creation_network"]!=expected{
+  return Err("R1 continuation cannot replace its installed network incarnation or profiles".into())
+ }
+ // A successful native managed installation must exist before authorizing keys.
+ crate::request_journal::with_latest_success(base,&target.journal_identity(),"install",|_|Ok(()))?;
+ let intent=folder(base)?.join(format!("r1-continuation-{}.json",hash(target.journal_identity().to_string().as_bytes())));
+ if intent.exists()||intent.is_symlink(){return Err("Prior R1 authorization has an uncertain outcome; reconcile before issuing another scope".into())}
+ p.continuation=Some((original_hash,parent.into(),nic.clone()));
+ p.r1_stage_approval=Some(R1StageApproval{authorization_sha256:p.sha256.clone(),nic_hex:nic.clone()});
+ Ok(transaction)
+}
+pub(super) fn remember_r1_stage(base:&Path,target:&Target,operator:&str,p:&authorization::Prepared)->Result<(),String>{
+ let nic=p.r1_nic_hex.as_deref().ok_or("Missing R1 network")?;
+ if !p.r1_stage_approval.as_ref().is_some_and(|proof|proof.matches(&p.sha256,nic)){return Err("R1 authorization lacks verified native lineage".into())}
+ let origin=initial_path(base,target)?;
+ if !origin.exists()&&!origin.is_symlink(){
+  if p.continuation.is_some(){return Err("R1 origin disappeared before confirmation".into())}
+  let acceptance=p.r1_acceptance_document.as_ref().ok_or("Missing R1 release acceptance")?;
+  authorization::verify_r1_initial(&p.document,target,&p.sha256,acceptance)?;
+  crate::node_bootstrap::validate_operator(operator)?;
+  let record=Initial{document:p.document.clone(),operator:operator.into(),profile_approval:None,
+   r1_release_approval:Some(R1ReleaseApproval{authorization_sha256:p.sha256.clone(),release_acceptance_document:acceptance.clone()})};
+  save(&origin,&serde_json::to_value(record).map_err(|_|"Cannot retain public R1 origin")?)?;
+ }
+ let intent=folder(base)?.join(format!("r1-continuation-{}.json",hash(target.journal_identity().to_string().as_bytes())));
+ save(&intent,&json!({"authorization_sha256":p.sha256,"sequence":p.summary["sequence"],"nic_hex":p.r1_nic_hex,"release_acceptance_sha256":p.r1_acceptance_sha256}))
+}
+pub(super) fn finish_r1_stage(base:&Path,target:&Target,expected:&str,reply:&Value)->Result<(),String>{
+ if reply["ok"]!=true||reply["result"]["sha256"]!=expected||reply["result"]["applied"]!=true||reply["result"]["grants_recreated"]!=false{
+  return Err("R1 authorization outcome is uncertain; inspect without replay".into())
+ }
+ let intent=folder(base)?.join(format!("r1-continuation-{}.json",hash(target.journal_identity().to_string().as_bytes())));
+ let saved:Value=serde_json::from_slice(&read(&intent,4096)?).map_err(|_|"Invalid pending R1 stage")?;
+ if saved["authorization_sha256"]!=expected{return Err("R1 pending native scope differs".into())}
+ std::fs::remove_file(intent).map_err(|_|"R1 stage succeeded but local completion needs reconciliation".into())
+}
+
+async fn require_r1_creation_grant(base:&Path,target:&Target,request:&Request,control:&Path)->Result<(),String>{
+ request.validate()?;
+ let(record,_)=initial(base,target)?;
+ let observed=execute(base,target.clone(),Request{version:1,operation:"authorization_status".into(),parameters:json!({})},control).await?;
+ let status=&observed["result"];
+ let p=if request.operation=="r1_identity_generate"{&request.parameters}else{crate::r1_identity_proof::creation(request)?};
+ if observed["ok"]!=true||status["schema"]!="nodenetwork-engineering-authorization-status-v1"
+  ||status["initial_sha256"]!=hash(record.document.as_bytes())
+  ||status["selection"]["release_id"]!=p["release_id"]||status["selection"]["manifest_sha256"]!=p["manifest_sha256"]
+  ||!status["pending_grants"].as_array().is_some_and(|g|g.iter().any(|v|v.as_str()==Some(request.approval_id().as_str()))){
+  return Err("The exact native-approved one-use R1 creation grant is unavailable".into())
+ }
+ let preview=Request{version:1,operation:"r1_identity_preview".into(),parameters:p.clone()};
+ let reply=execute(base,target.clone(),preview.clone(),control).await?;
+ let reviewed=crate::r1_identity_creation::reply(&preview,&reply).map_err(String::from)?;
+ let scope=&reviewed["result"]["inspection"]["scope"];
+ let expected_scope=match scope["scope_kind"].as_str(){
+  Some("initial_identity_creation")=>"initial",Some("formation")=>"formation",Some("runtime_identity_creation")=>"runtime",
+  _=>return Err("User-validator R1 creation scope required".into()),
+ };
+ let network=&scope["network"];
+ let expected=json!({"chain_id":network["chain_id"],"nic_hex":network["network_incarnation_commitment"],"profile_catalog_commitment_hex":p["profile_catalog_commitment_hex"]});
+ let phase_ok=match request.operation.as_str(){
+ "r1_identity_generate"=>status["r1_creation_scope"]==expected_scope,
+ "r1_identity_prove"=>matches!(status["r1_creation_scope"].as_str(),Some("initial"|"runtime"))&&expected_scope!="formation",
+ "r1_identity_rebind"=>status["r1_creation_scope"]=="runtime"&&expected_scope!="formation",
+ _=>false,
+ };
+ if !phase_ok||status["r1_creation_network"]!=expected{
+  return Err("R1 creation differs from its installed authenticated network context".into())
+ }
+ Ok(())
+}
+
+/// Native-only receipt for a reviewed installed target. No wire constructor.
+pub(super) struct R1StageApproval{authorization_sha256:String,nic_hex:String}
+impl R1StageApproval{
+ pub(super) fn matches(&self,authorization:&str,nic:&str)->bool{
+  self.authorization_sha256==authorization&&self.nic_hex==nic
+ }
+}
+async fn prepare_fresh_r1_stage(base:&Path,target:&Target,p:&mut authorization::Prepared,control:&Path)->Result<(),String>{
+ if p.r1_acceptance_sha256.is_none()||p.continuation.is_some()||target.guest.is_some(){
+  return Err("Fresh R1 creation requires a qualified physical user-validator installation".into())
+ }
+ let next:Value=serde_json::from_str(&p.document).map_err(|_|"Invalid reviewed R1 document")?;
+ let host_pin=if target.kind=="remote"{
+  let path=crate::node_controller::bootstrap_host_pin(target,control)?;
+  let bytes=read(&path,2048)?;
+  let line=std::str::from_utf8(&bytes).map_err(|_|"Invalid native bootstrap host pin")?;
+  if p.host_key.as_deref()!=Some(line.trim_end_matches('\n')){return Err("R1 target host key differs from the native installation".into())}
+  Some(path)
+ }else{None};
+ let observed=node_controller::execute_pinned(target.clone(),Request{version:1,operation:"authorization_status".into(),parameters:json!({})},control,host_pin.as_deref()).await?;
+ let status=&observed["result"];
+ let fields=["release_id","manifest_sha256","network_id","chain_id","node_name"];
+ let selected=Value::Object(fields.into_iter().map(|k|(k.into(),next[k].clone())).collect());
+ if observed["ok"]!=true||status["schema"]!="nodenetwork-engineering-authorization-status-v1"
+  ||status["installed_role"]!="validator"||status["installed_selection"]!=selected
+  ||next["sequence"]!=1||["authorization","initial_sha256","initial_selection","selection","target","update","r1_creation_network","r1_creation_scope"].iter().any(|k|!status[*k].is_null()){
+  return Err("Fresh R1 scope differs from the actual sealed validator installation or prior lineage".into())
+ }
+ let request=Request{version:1,operation:"install".into(),parameters:selected};
+ crate::request_journal::with_latest_success(base,&target.journal_identity(),"install",|receipt|{
+  if receipt["request_sha256"]!=request.approval_id(){return Err("R1 creation differs from the successful native managed installation".into())}
+  Ok(())
+ })?;
+ let nic=p.r1_nic_hex.as_ref().ok_or("Missing independently approved R1 network")?;
+ p.r1_stage_approval=Some(R1StageApproval{authorization_sha256:p.sha256.clone(),nic_hex:nic.clone()});
+ Ok(())
 }

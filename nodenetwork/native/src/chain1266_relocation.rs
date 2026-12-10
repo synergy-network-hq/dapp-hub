@@ -195,6 +195,140 @@ const RETIREMENT_RECEIPTS: [&str; 2] = [
 const RETIREMENT_UNCERTAIN: &str =
     "Chain 1266 retirement is unverified. Read the exact retirement status before another operation.";
 
+const SENTRY_RETIREMENT_UNCERTAIN: &str =
+    "The legacy Sentry operation is unverified. Read the current installation before another change.";
+
+fn legacy_sentry_target(target: &Target) -> Result<(&'static str, &'static str), String> {
+    if !cfg!(debug_assertions) || target.kind != "remote" || target.port.unwrap_or(22) != 22
+        || target.root != "/opt/synergy" || target.guest.is_some()
+    {
+        return Err("Select an independently pinned legacy Sentry target.".into());
+    }
+    match target.host.as_deref() {
+        Some("94.72.117.108") => Ok(("relay2", "8d5e62d2adf8ef02f6e1b2834963a21501895cf9f351f985edd095ea8ef4fcc7")),
+        Some("209.145.48.117") => Ok(("relay3", "8683ea9f4da9e9c05c26b6d8070cc13c0f5f75b0cd4a4de863492164f4c1e26d")),
+        _ => Err("Only the two assigned legacy Sentries are eligible.".into()),
+    }
+}
+
+fn decode_sentry_retirement(value: Value, role: &str, machine: &str) -> Result<Value, String> {
+    let review = &value["review"];
+    if !exact(&value, &["review", "removed"]) || !value["removed"].is_boolean()
+        || !exact(review, &["schema", "role", "machine_sha256", "chain_id", "paths", "units", "review_sha256"])
+        || review["schema"] != "nodenetwork-legacy-sentry-retirement-v1"
+        || review["role"] != role || review["machine_sha256"] != machine || review["chain_id"] != 1266
+    {
+        return Err(SENTRY_RETIREMENT_UNCERTAIN.into());
+    }
+    let unit = format!("synergy-chain1266-role@{role}.service");
+    let fixed_paths = [
+        "/opt/synergy".into(),
+        "/etc/systemd/system/synergy-chain1266-role@.service".into(),
+        "/etc/systemd/system/synergy-testnet-v3-relayer.service".into(),
+        "/etc/systemd/system/synergy-testnet-v3-relayer.service.d".into(),
+        "/usr/local/libexec/synergy/chain1266-role-service".into(),
+        "/etc/synergy/testnet-v3/genesis.json".into(),
+        format!("/etc/systemd/system/multi-user.target.wants/{unit}"),
+        format!("/etc/synergy/chain1266/{role}.env"),
+        format!("/etc/synergy/testnet-v3/{role}.toml"),
+        format!("/var/lib/synergy/testnet-v3/{role}"),
+        format!("/run/synergy-chain1266/{role}"),
+    ];
+    let paths = review["paths"].as_object().ok_or(SENTRY_RETIREMENT_UNCERTAIN)?;
+    let units = review["units"].as_object().ok_or(SENTRY_RETIREMENT_UNCERTAIN)?;
+    if paths.iter().any(|(path, entry)| {
+        !fixed_paths.contains(path) || !exact(entry, &["entries", "bytes", "sha256"])
+            || !entry["entries"].as_u64().is_some_and(|n| n > 0)
+            || entry["bytes"].as_u64().is_none() || !pin(&entry["sha256"])
+    }) || units.len() != 2 || !units.contains_key(&unit) || !units.contains_key("synergy-testnet-v3-relayer.service")
+        || units.values().any(|state| {
+            !exact(state, &["active", "pid"])
+                || !state["pid"].as_u64().is_some_and(|pid| pid <= u32::MAX.into()
+                    && state["active"].as_bool() == Some(pid > 1) && pid != 1)
+        }) || units["synergy-testnet-v3-relayer.service"]["active"] != false
+    {
+        return Err(SENTRY_RETIREMENT_UNCERTAIN.into());
+    }
+    let mut unsigned = review.as_object().ok_or(SENTRY_RETIREMENT_UNCERTAIN)?.clone();
+    unsigned.remove("review_sha256");
+    let bytes = serde_json::to_vec(&unsigned).map_err(|_| SENTRY_RETIREMENT_UNCERTAIN)?;
+    if review["review_sha256"] != format!("{:x}", Sha256::digest(bytes)) {
+        return Err(SENTRY_RETIREMENT_UNCERTAIN.into());
+    }
+    Ok(value)
+}
+
+async fn sentry_retirement_source(host: &Host, control: &Path, mode: &str,
+    role: &str, machine: &str, approved: Option<&str>) -> Result<Value, String>
+{
+    let command = node_bootstrap::legacy_sentry_command(mode, role)?;
+    let mut child = node_controller::remote_command_with_identity(&host.target, control, ACCOUNT,
+        &command, Some(&host.known_hosts), Some(&host.identity))?
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true)
+        .spawn().map_err(|_| SENTRY_RETIREMENT_UNCERTAIN)?;
+    let mut input = child.stdin.take().ok_or(SENTRY_RETIREMENT_UNCERTAIN)?;
+    if let Some(approved) = approved {
+        input.write_all(format!("{approved}\n").as_bytes()).await.map_err(|_| SENTRY_RETIREMENT_UNCERTAIN)?;
+    }
+    drop(input);
+    decode_sentry_retirement(collect(&mut child).await.map_err(|_| SENTRY_RETIREMENT_UNCERTAIN)?, role, machine)
+}
+
+pub(super) async fn run_sentry_conversion(
+    window: &tauri::WebviewWindow, target: &Target, control: &Path, operation: &str,
+) -> Result<Value, String> {
+    let (role, machine) = legacy_sentry_target(target)?;
+    let _serial = node_controller::SERIAL.lock().await;
+    let known_hosts = node_controller::bootstrap_host_pin(target, control)?;
+    let identity = node_bootstrap::controller_operator_identity(target, control)?
+        .ok_or("Select and load the existing Sentry SSH identity first.")?;
+    node_bootstrap::selected_operator_key(&identity)?;
+    let host = Host { target: target.clone(), known_hosts, identity };
+    let result = async {
+        host.require_loaded_identity(control, "Load this Sentry's approved SSH identity before inspection.").await?;
+        let observe = |mode, approved| tokio::time::timeout(Duration::from_secs(90),
+            sentry_retirement_source(&host, control, mode, role, machine, approved));
+        let observed = observe("sentry-retire-plan", None).await.map_err(|_| SENTRY_RETIREMENT_UNCERTAIN)??;
+        if operation == "legacy_sentry_plan" || observed["removed"] == true {
+            return Ok(observed);
+        }
+        let review = &observed["review"];
+        let unit = format!("synergy-chain1266-role@{role}.service");
+        let digest = review["review_sha256"].as_str().ok_or(SENTRY_RETIREMENT_UNCERTAIN)?;
+        let paths = review["paths"].as_object().ok_or(SENTRY_RETIREMENT_UNCERTAIN)?;
+        let remove = operation == "legacy_sentry_retire";
+        if remove && (review["units"][&unit]["active"] != false
+            || paths.contains_key(&format!("/etc/systemd/system/multi-user.target.wants/{unit}")))
+        {
+            return Err("Stop and disable the attributed legacy relayer before reviewing removal.".into());
+        }
+        let (message, button) = if remove {
+            (format!("Permanently remove the stopped legacy {role} installation on {}.\n\nReview SHA-256 {digest}\n\n{}",
+                target.label(), paths.keys().cloned().collect::<Vec<_>>().join("\n")), "Remove reviewed legacy Sentry")
+        } else {
+            (format!("Stop and disable only {unit} on {} to prepare this host for Canary Sentry enrollment.",
+                target.label()), "Stop legacy relayer")
+        };
+        let prompt = window.clone();
+        let accepted = tauri::async_runtime::spawn_blocking(move || prompt.dialog().message(message).parent(&prompt)
+            .title("Convert reviewed legacy Sentry")
+            .buttons(MessageDialogButtons::OkCancelCustom(button.into(), "Cancel".into()))
+            .blocking_show()).await.map_err(|_| SENTRY_RETIREMENT_UNCERTAIN)?;
+        if !accepted { return Ok(observed); }
+        let (mode, approved) = if remove { ("sentry-retire-apply", Some(digest)) }
+            else { ("sentry-retire-stop", None) };
+        let result = observe(mode, approved).await.map_err(|_| SENTRY_RETIREMENT_UNCERTAIN)??;
+        if remove && (result["removed"] != true || &result["review"] != review)
+            || !remove && result["review"]["units"][&unit]["active"] != false
+        {
+            return Err(SENTRY_RETIREMENT_UNCERTAIN.into());
+        }
+        Ok(result)
+    }.await;
+    node_controller::close_connection_checked(target, control, ACCOUNT).await?;
+    result.map(|proof| json!({"version": 1, "ok": true, "result":proof}))
+}
+
 fn decode_retirement(value: Value) -> Result<Value, String> {
     let review = &value["review"];
     if !exact(&value, &["review", "removed"]) || !value["removed"].is_boolean()

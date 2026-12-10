@@ -1,3 +1,4 @@
+import {isNativeAddress} from "../../../../../PortableSSD/02-Synergy-Network/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
 import {sameValidatorIdentity} from './node-identity-text.js';
 import {unsignedObservation} from '@synergy-network/dapp-data-view/protocol-observations';
 
@@ -30,7 +31,7 @@ export function validatorBlockRows(value, address) {
    }
    const number = unsignedObservation(row.number);
    const hash = row.hash;
-   const comparableHash = address.includes('.') ? hash : hash.toLowerCase();
+   const comparableHash = isNativeAddress(address) ? hash : hash.toLowerCase();
    if (identities.has(comparableHash) || heights.has(number)) throw Error('Ambiguous Atlas block identity.');
    identities.add(comparableHash);
    heights.add(number);

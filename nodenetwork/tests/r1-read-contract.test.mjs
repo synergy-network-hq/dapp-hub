@@ -1,3 +1,4 @@
+import {formatNativeAddress,encodeTransactionIdentifier} from "../../../../../PortableSSD/02-Synergy-Network/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {r1NetworkCoordinate,sameR1NetworkCoordinate,r1PublicReadRequest} from '../../shared/data-view/src/r1-read-contract.js';
@@ -44,9 +45,16 @@ test('exact current envelope has no positional or legacy fallback',()=>{
  ])assert.throws(()=>r1PublicReadRequest(method,args,fixture(),'synthetic-read'));
 });
 test('full identifier case and exact block selectors survive request construction',()=>{
- const address='synw.2.'+'Aa_-'.repeat(16),tx='syntxn'+'Ab9_'.repeat(16);
+ const address=formatNativeAddress('synw',new Uint8Array(48).fill(11)),tx=encodeTransactionIdentifier(new Uint8Array(48).fill(7));
  assert.equal(r1PublicReadRequest('synergy_getAccount',{address},fixture(),'read').args.address,address);
  assert.equal(r1PublicReadRequest('synergy_getTransaction',{transaction_id:tx},fixture(),'read').args.transaction_id,tx);
  assert.equal(r1PublicReadRequest('synergy_getBlock',{height:'18446744073709551615'},fixture(),'read').args.height,'18446744073709551615');
  assert.deepEqual(r1PublicReadRequest('synergy_getBlock',{block_commitment:fixture().genesis_commitment},fixture(),'read').args.block_commitment,fixture().genesis_commitment);
+});
+
+test('9969 current metadata selects Genesis3 while retired revisions are rejected',()=>{
+ const selected=fixture();selected.chain_id='9969';selected.genesis_commitment.profile.revision=3;
+ assert.equal(r1NetworkCoordinate(selected).genesis_commitment.profile.revision,3);
+ for(const revision of [1,2]){const wrong=structuredClone(selected);wrong.genesis_commitment.profile.revision=revision;assert.throws(()=>r1NetworkCoordinate(wrong));}
+ assert.equal(r1NetworkCoordinate(fixture()).genesis_commitment.profile.revision,1);
 });

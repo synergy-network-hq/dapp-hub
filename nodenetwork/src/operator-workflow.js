@@ -30,7 +30,7 @@ export function approvedReviewScope(operation,parameters={}){
 }
 
 export function checkedTarget(value,target){
- if(value?.controllerVersion!==1||value.root!==target.root||typeof value.installed!=='boolean'||!Array.isArray(value.operations)||value.operations.length>100)throw Error('The selected target did not return supported controller capabilities. No node operation is available.');
+ if(value?.controllerVersion!==1||value.root!==target.root||typeof value.installed!=='boolean'||!Array.isArray(value.operations)||value.operations.length>128)throw Error('The selected target did not return supported controller capabilities. No node operation is available.');
  return value;
 }
 
@@ -50,10 +50,17 @@ export function acceptedReview(operation,parameters,response,target){
 const READS=new Set(["gateway_vpn_preflight","upgrade_native_preflight","treasury_preflight", "treasury_status", "treasury_export", "commissioning_observation", "network_transport_status", "network_transport_export", "guest_resources", "guest_preflight", "guest_status", "target", "inventory", "health", "install_preflight", "upgrade_preflight", "recovery_preflight", "uninstall_preflight", "vpn_status", "vpn_diagnostics", "vpn_stop_status", "vpn_resume_status", "boot_policy_status", "diagnostics", "identity_preflight", "identity_status", "formation_preflight", "formation_status", "formation_export", "genesis_stage_preflight", "genesis_binding_preflight", "authorization_status", "network_formation_status", "network_formation_export"]);
 const MUTATIONS=new Set(["treasury_send_prepare", "treasury_send_submit", "treasury_prepare", "network_transport_prepare", "network_transport_sign", "guest_create", "guest_stop", "guest_remove", "install", "commission", "register", "vpn_enroll", "vpn_bind", "vpn_retire", "vpn_stop", "vpn_resume", "boot_policy", "start", "stop", "restart", "upgrade", "uninstall", "identity_generate", "formation_prepare", "genesis_stage", "genesis_bind", "network_formation_prepare", "network_formation_sign"]);
 
+export function isTestnetFormation(form,formationRecord,networkReview){
+ return [form,formationRecord,networkReview].some(value=>String(value?.chain_id)==='9969');
+}
+
 export function workflowGate({target,state,permitted,operation,form,review,confirmation,vpnStatus,identityReview,formationReview,formationRecord,bindingReview,networkReview}){
  const unavailable=blocker=>({available:false,blocker});
  if(!permitted)return unavailable('Allow NodeNetwork inspection in Security & permissions.');
  if(!state)return unavailable('Inspect the selected target first.');
+ if((operation==='network_formation_prepare'||operation==='network_formation_sign')&&isTestnetFormation(form,formationRecord,networkReview)){
+  return unavailable('Fresh Testnet Genesis uses authenticated Formation and existing APQE public identities.');
+ }
  const canonicalOperation=operation==='genesis_stage_existing'?'genesis_stage':operation;
  const capability=controllerOperation(state,canonicalOperation);
  if(!capability.available)return capability;

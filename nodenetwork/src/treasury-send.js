@@ -1,7 +1,7 @@
 const exact=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const pin=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 export function treasuryTransfer(receiver,amount){
- if(typeof receiver!=='string'||!/^syna1[a-z0-9]{10,123}$/.test(receiver)||typeof amount!=='string'||!/^([1-9][0-9]{0,38})$/.test(amount)||BigInt(amount)>=(1n<<128n))throw Error('Enter an ordinary syna recipient and positive integer nWei amount.');
+ if(typeof receiver!=='string'||!/^(?:syna1[a-z0-9]{10,123}|synw[0-9A-Fa-f]{40})$/.test(receiver)||typeof amount!=='string'||!/^([1-9][0-9]{0,38})$/.test(amount)||BigInt(amount)>=(1n<<128n))throw Error('Enter a native ordinary or registered protected recipient and positive integer nWei amount. Core verifies the canonical address.');
  return {receiver,amount_nwei:amount};
 }
 export function treasuryQuote(v){

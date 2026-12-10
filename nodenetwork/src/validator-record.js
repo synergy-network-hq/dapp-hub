@@ -1,3 +1,4 @@
+import {isTransactionIdentifier} from "../../../../../PortableSSD/02-Synergy-Network/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
 import {readProtocolObservation, rpcReadinessObservation, unsignedObservation} from '@synergy-network/dapp-data-view/protocol-observations';
 import {confirmReportedGenesis, genesisDigest} from './genesis-pin.js';
 import {validatorLookupAddress} from './validator-lookup.js';
@@ -27,7 +28,7 @@ export function validatorRecordObservation(value, address, readiness, receivedAt
  const reference = record?.activation_tx_hash;
  if (record?.address !== address || !supportedStatuses.has(record.status)
   || (reference !== null && reference !== 'genesis'
-   && !(typeof reference === 'string' && reference.length === 71 && /^syntxn-[0-9a-f]{64}$/.test(reference)))) {
+   && !(isTransactionIdentifier(reference) || chain.chainId !== '9969' && typeof reference === 'string' && /^syntxn-[0-9a-f]{64}$/.test(reference)))) {
   throw Error(unsupportedRecord);
  }
  return {...base, record:{

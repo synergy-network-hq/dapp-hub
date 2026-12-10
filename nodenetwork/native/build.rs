@@ -4,6 +4,7 @@ fn main() {
     assert!(source.is_file(),"Build requires canonical NodeNetwork bootstrap.py; set SYNERGY_NODE_ENGINE_ROOT to the qualified shared engine.");
     println!("cargo:rerun-if-env-changed=SYNERGY_NODE_ENGINE_ROOT");
     println!("cargo:rerun-if-changed={}",source.display());
+    println!("cargo:rerun-if-changed={}",std::path::Path::new(&engine).join("validator_relay_preservation.py").display());
     println!("cargo:rerun-if-changed={}",std::path::Path::new(&engine).join("controller.py").display());
     println!("cargo:rustc-env=SYNERGY_NODE_ENGINE_ROOT={}",engine);
     println!("cargo:rerun-if-changed={}",std::path::Path::new(&engine).join("vpn_authorization.py").display());
@@ -69,7 +70,7 @@ fn main() {
         assert_eq!(std::env::var("PROFILE").as_deref(),Ok("debug"),"Engineering authorization set is forbidden in production");
         let values:std::collections::BTreeSet<_>=pins.split(',').collect();
         if let Ok(single)=std::env::var("SYNERGY_NODENETWORK_QUALIFICATION_AUTHORIZATION_SHA256"){assert!(values.contains(single.as_str()),"Single authorization pin must belong to the bounded set");}
-        assert!(!values.is_empty()&&values.len()<=6&&values.len()==pins.split(',').count()&&values.iter().all(|p|p.len()==64&&p.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))),"At most six distinct exact engineering document pins required");
+        assert!(!values.is_empty()&&values.len()<=8&&values.len()==pins.split(',').count()&&values.iter().all(|p|p.len()==64&&p.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))),"At most eight distinct exact engineering document pins required");
         println!("cargo:rustc-env=SYNERGY_NODENETWORK_QUALIFICATION_AUTHORIZATION_SHA256S={}",pins);
     }
     println!("cargo:rerun-if-env-changed=SYNERGY_NODENETWORK_QUALIFICATION_HOST_PIN");

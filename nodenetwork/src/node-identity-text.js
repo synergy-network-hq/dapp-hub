@@ -1,18 +1,12 @@
-// Text parsing only; APQE verifies network, derivation and authority.
-export function validatorIdentityText(value, {allowHistorical = true} = {}) {
- if (typeof value !== 'string' || value.length > 128) throw Error('Enter a SYNV validator address.');
- if (value.includes('.')) {
-  if (!/^synv1\.2\.[A-Za-z0-9_-]{64}$/.test(value)) throw Error('Enter the exact full-width SYNV class I identity.');
-  return value;
- }
- if (!allowHistorical) throw Error('A current full-width SYNV class I identity is required.');
- const historical = value.trim().toLowerCase();
- if (!/^synv[a-z0-9]{34,92}$/.test(historical)) throw Error('Enter a SYNV validator address with 38–96 letters and digits.');
+import {isNativeAddress} from "../../../../../PortableSSD/02-Synergy-Network/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
+// Current presentation is exact; explicit historical inspection is separate.
+export function validatorIdentityText(value,{allowHistorical=true}={}){
+ if(isNativeAddress(value,{expectedNodeClass:1}))return value;
+ if(typeof value!=='string'||value.includes('.')||!allowHistorical)throw Error('Enter the exact case-sensitive Class I review identity. Syntax alone is not issuance or authority.');
+ const historical=value.trim().toLowerCase();
+ if(!/^synv[a-z0-9]{34,92}$/.test(historical))throw Error('Invalid historical validator address.');
  return historical;
 }
-export function sameValidatorIdentity(reported, expected) {
- try {
-  const canonical = validatorIdentityText(expected);
-  return validatorIdentityText(reported, {allowHistorical: !canonical.includes('.')}) === canonical;
- } catch { return false; }
+export function sameValidatorIdentity(reported,expected){
+ try{const canonical=validatorIdentityText(expected);return validatorIdentityText(reported,{allowHistorical:!isNativeAddress(canonical)})===canonical;}catch{return false;}
 }

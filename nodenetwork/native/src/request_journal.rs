@@ -28,7 +28,11 @@ impl Record {
 
 fn digest(value: &Value) -> String { format!("{:x}", Sha256::digest(value.to_string().as_bytes())) }
 fn pin(value: &str) -> bool { value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) }
-fn journaled_operation(operation: &str) -> bool { matches!(operation, "authorization_stage" | "update_stage" | "bare_bootstrap_rollback" | "bootstrap" | "install" | "identity_generate" | "network_formation_prepare" | "network_formation_sign" | "network_transport_prepare" | "network_transport_sign" | "treasury_prepare" | "treasury_send_prepare" | "treasury_send_submit" | "guest_create" | "guest_resume" | "guest_stop" | "guest_remove" | "formation_prepare" | "genesis_stage" | "genesis_bind" | "commission" | "register" | "vpn_enroll" | "vpn_stop" | "vpn_resume" | "boot_policy" | "gateway_admission_prepare" | "gateway_admission_sign" | "gateway_install" | "gateway_target_generate" | "gateway_target_commission" | "start" | "stop" | "restart" | "upgrade" | "uninstall") }
+fn journaled_operation(operation: &str) -> bool { matches!(operation, "authorization_stage" | "update_stage" | "bare_bootstrap_rollback" | "gateway_management_access_cleanup" | "control_restore" | "gateway_metadata_restore" | "controller_ssh_repair" | "bootstrap" | "install" | "r1_identity_prove" | "r1_identity_rebind" | "r1_identity_generate" | "identity_generate" | "network_formation_prepare" | "network_formation_sign" | "network_transport_prepare" | "network_transport_sign" | "treasury_prepare" | "treasury_send_prepare" | "treasury_send_submit" | "validator_admission_prepare"|"validator_admission_import_chain"|"validator_admission_import_shadow"|"membership_retirement_approve" | "membership_retirement_fee_prepare" | "membership_retirement_submit" | "ethereum_activation_approve" | "ethereum_activation_fee_prepare" | "ethereum_activation_submit" | "wallet_release_authoring_prepare" | "wallet_release_authoring_sign" | "wallet_release_delegate_issuer" | "guest_create" | "guest_resume" | "guest_stop" | "guest_remove" | "formation_prepare" | "genesis_stage" | "genesis_bind" | "commission" | "register" | "vpn_reauthorize" | "vpn_enroll" | "vpn_stop" | "vpn_resume" | "boot_policy" | "gateway_admission_prepare" | "gateway_admission_sign" | "gateway_install" | "gateway_target_generate" | "gateway_target_commission" | "sentry_install" | "sentry_commission" | "gateway_route_update" | "validator_ingress_update" | "validator_ingress_start" | "validator_ingress_stop" | "start" | "stop" | "restart" | "upgrade" | "uninstall") }
+
+fn reconcilable_operation(operation: &str) -> bool {
+    matches!(operation, "guest_remove" | "vpn_reauthorize" | "upgrade" | "gateway_management_access_cleanup" | "control_restore" | "gateway_metadata_restore"|"controller_ssh_repair"|"vpn_stop"|"vpn_resume"|"boot_policy"|"gateway_admission_prepare"|"gateway_admission_sign"|"gateway_install"|"gateway_target_generate"|"gateway_target_commission"|"sentry_install"|"sentry_commission"|"gateway_route_update"|"validator_ingress_update"|"authorization_stage"|"update_stage"|"r1_identity_generate"|"r1_identity_prove"|"r1_identity_rebind"|"identity_generate"|"network_formation_prepare" | "network_formation_sign" | "network_transport_prepare" | "network_transport_sign" | "treasury_prepare" | "treasury_send_prepare" | "treasury_send_submit" | "validator_admission_prepare"|"validator_admission_import_chain"|"validator_admission_import_shadow"|"membership_retirement_approve" | "membership_retirement_fee_prepare" | "membership_retirement_submit" | "ethereum_activation_approve" | "ethereum_activation_fee_prepare" | "ethereum_activation_submit" | "wallet_release_authoring_prepare" | "wallet_release_authoring_sign" | "wallet_release_delegate_issuer" | "guest_create" | "guest_resume" | "guest_stop" | "formation_prepare"|"genesis_stage"|"genesis_bind")
+}
 
 fn now() -> Result<u64, String> {
     SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| u64::try_from(d.as_millis()).ok())
@@ -110,8 +114,11 @@ fn load(path: &Path) -> Result<Vec<Record>, String> {
             "verified_treasury_prepare_not_applied" => record.operation=="treasury_send_prepare"&&record.observed_at_ms.is_some_and(|at|at>=record.recorded_at_ms)&&record.response_ok==Some(false),
             "verified_commission_not_applied" => record.operation=="commission"&&record.observed_at_ms.is_some_and(|at|at>=record.recorded_at_ms)&&record.response_ok==Some(false),
             "verified_upgrade_not_applied" => record.operation=="upgrade"&&record.observed_at_ms.is_some_and(|at|at>=record.recorded_at_ms)&&record.response_ok==Some(false),
+            "verified_gateway_start_not_applied" => record.operation=="start"&&record.observed_at_ms.is_some_and(|at|at>=record.recorded_at_ms)&&record.response_ok==Some(false),
+            "verified_gateway_metadata_not_applied" => record.operation=="gateway_metadata_restore"&&record.observed_at_ms.is_some_and(|at|at>=record.recorded_at_ms)&&record.response_ok==Some(false),
+            "verified_vpn_resume_failed" => record.operation=="vpn_resume"&&record.observed_at_ms.is_some_and(|at|at>=record.recorded_at_ms)&&record.response_ok==Some(false),
             "verified_bootstrap_absence" => record.operation=="bootstrap" && record.observed_at_ms.is_some_and(|at|at>=record.recorded_at_ms) && record.response_ok.is_none(),
-            "verified_target_outcome" => record.observed_at_ms.is_some() && record.response_ok==Some(true) && matches!(record.operation.as_str(),"vpn_stop"|"vpn_resume"|"boot_policy"|"gateway_admission_prepare"|"gateway_admission_sign"|"gateway_install"|"gateway_target_generate"|"gateway_target_commission"|"authorization_stage"|"update_stage"|"identity_generate"|"network_formation_prepare" | "network_formation_sign" | "network_transport_prepare" | "network_transport_sign" | "treasury_prepare" | "treasury_send_prepare" | "treasury_send_submit" | "guest_create" | "guest_resume" | "guest_stop" | "formation_prepare"|"genesis_stage"|"genesis_bind"),
+            "verified_target_outcome" => record.observed_at_ms.is_some() && record.response_ok==Some(true) && reconcilable_operation(&record.operation),
             _ => false,
         };
         if record.version != 1 || name != format!("{}.json", record.id) || !pin(&record.id) || !pin(&record.target_digest) || !pin(&record.request_digest) || !operation || !state { return Err(failure()); }
@@ -155,6 +162,25 @@ pub(super) fn with_latest_success<T>(base:&Path,target:&Value,operation:&str,app
     if record.recorded_at_ms>now()?||scoped.iter().skip(1).any(|r|r.recorded_at_ms==record.recorded_at_ms)||record.operation!=operation||record.state!="response_received"||record.response_ok!=Some(true){return Err("The latest native operation is not unambiguously the required successful terminal outcome; reconcile without resetting history".into())}
     apply(json!({"id":record.id,"request_sha256":record.request_digest}))
 }
+/// Retain the real installation origin across later successful commissioning
+/// and upgrades. An uncertain operation or a later installation incarnation
+/// prevents control restoration; an old install is never treated as latest.
+pub(super) fn installed_gateway_origin(base:&Path,target:&Value,request:&str)->Result<Value,String>{
+ let _serial=SERIAL.lock().map_err(|_|failure())?;
+ let path=directory(base,false)?.ok_or_else(failure)?;
+ let _writer=WriterLock::acquire(&path)?;
+ let scope=scoped_digest(base,target)?;
+ let records=load(&path)?;
+ let scoped=records.iter().filter(|r|r.target_digest==scope).collect::<Vec<_>>();
+ if scoped.iter().any(|r|matches!(r.state.as_str(),"dispatch_intent"|"uncertain")&&!matches!(r.operation.as_str(),"control_restore"|"gateway_metadata_restore")){return Err("Reconcile the original pending operation before restoring management".into())}
+ let matches=scoped.iter().filter(|r|r.operation=="gateway_install"&&r.request_digest==request&&r.state=="response_received"&&r.response_ok==Some(true)).collect::<Vec<_>>();
+ if matches.len()!=1{return Err("A unique successful original gateway installation is required".into())}
+ let installed=matches[0];
+ if installed.recorded_at_ms>now()?||scoped.iter().any(|r|r.recorded_at_ms>=installed.recorded_at_ms&&r.id!=installed.id&&matches!(r.operation.as_str(),"bootstrap"|"install"|"gateway_install"|"sentry_install"|"uninstall")){
+  return Err("The retained gateway installation was superseded; preserve its history".into())
+ }
+ serde_json::to_value(installed).map_err(|_|failure())
+}
 
 /// A short-lived CAS ticket, never an approval or a replay instruction.
 pub(super) struct BootstrapAbsence {
@@ -176,17 +202,27 @@ fn bootstrap_candidate(records:&[Record],scope:&str)->Result<Option<&'static str
 fn snapshot(records:&[Record],scope:&str)->Result<String,String>{
     Ok(digest(&serde_json::to_value(records.iter().filter(|r|r.target_digest==scope).collect::<Vec<_>>()).map_err(|_|failure())?))
 }
-pub(super) fn undispatched_continuation_snapshot(base:&Path,target:&Value,key:&str)->Result<String,String>{
+pub(super) fn undispatched_continuation_snapshot(base:&Path,target:&Value,key:&str,stop_issued_ms:Option<u64>)->Result<String,String>{
  let _serial=SERIAL.lock().map_err(|_|failure())?;let path=directory(base,true)?.ok_or_else(failure)?;let _writer=WriterLock::acquire(&path)?;
  let scope=scoped_digest(base,target)?;let records=load(&path)?;
- require_undispatched(&records,&scope,key)?;Ok(digest(&json!([scope,key,snapshot(&records,&scope)?])))
+ require_undispatched(&records,&scope,key,stop_issued_ms)?;Ok(digest(&json!([scope,key,snapshot(&records,&scope)?])))
 }
-fn require_undispatched(records:&[Record],scope:&str,key:&str)->Result<(),String>{
- if !pin(key)||records.iter().any(|r|r.target_digest==scope&&(r.request_digest==key||matches!(r.state.as_str(),"dispatch_intent"|"uncertain"))){return Err("Pending continuation has dispatched or uncertain operation evidence; no release is permitted".into())}Ok(())
+fn require_undispatched(records:&[Record],scope:&str,key:&str,stop_issued_ms:Option<u64>)->Result<(),String>{
+ let clock=now()?;
+ let stop_key=digest(&json!({"version":1,"operation":"stop","parameters":{}}));
+ if !pin(key)||stop_issued_ms.is_some_and(|at|at==0||at>clock||key!=stop_key){return Err(failure())}
+ for r in records.iter().filter(|r|r.target_digest==scope){
+  if matches!(r.state.as_str(),"dispatch_intent"|"uncertain"){return Err("Pending continuation has dispatched or uncertain operation evidence; no release is permitted".into())}
+  if r.request_digest==key{
+   let historical=stop_issued_ms.is_some_and(|at|r.operation=="stop"&&r.state=="response_received"&&r.response_ok==Some(true)
+    &&r.recorded_at_ms>0&&r.recorded_at_ms<at&&r.observed_at_ms.is_some_and(|seen|seen>=r.recorded_at_ms&&seen<at));
+   if !historical{return Err("Pending continuation has dispatched or uncertain operation evidence; no release is permitted".into())}
+  }
+ }Ok(())
 }
-pub(super) fn with_undispatched_continuation<T>(base:&Path,target:&Value,key:&str,expected:&str,apply:impl FnOnce()->Result<T,String>)->Result<T,String>{
+pub(super) fn with_undispatched_continuation<T>(base:&Path,target:&Value,key:&str,stop_issued_ms:Option<u64>,expected:&str,apply:impl FnOnce()->Result<T,String>)->Result<T,String>{
  let _serial=SERIAL.lock().map_err(|_|failure())?;let path=directory(base,true)?.ok_or_else(failure)?;let _writer=WriterLock::acquire(&path)?;
- let scope=scoped_digest(base,target)?;let records=load(&path)?;require_undispatched(&records,&scope,key)?;
+ let scope=scoped_digest(base,target)?;let records=load(&path)?;require_undispatched(&records,&scope,key,stop_issued_ms)?;
  if digest(&json!([scope,key,snapshot(&records,&scope)?]))!=expected{return Err("Continuation journal changed during review; no local intent released".into())}apply()
 }
 pub(super) fn bootstrap_absence_candidate(base:&Path,target:&Value,request:&Value)->Result<Option<BootstrapAbsence>,String>{
@@ -264,6 +300,119 @@ pub(super) fn verify_upgrade_not_applied(base:&Path,target:&Value,request:&Value
  let record=records.iter_mut().find(|r|r.id==ticket.id).ok_or_else(failure)?;let observed=now()?;
  if observed<record.observed_at_ms.unwrap_or(record.recorded_at_ms){return Err(failure())}
  record.state="verified_upgrade_not_applied".into();record.response_ok=Some(false);record.observed_at_ms=Some(observed);write(&directory,record,false)
+}
+
+pub(super) struct ReadOnlyUpgradeCompletion{original:UpgradeNotApplied,challenge:String}
+impl ReadOnlyUpgradeCompletion{pub(super) fn challenge(&self)->&str{&self.challenge}}
+pub(super) fn read_only_upgrade_completion_ticket(base:&Path,target:&Value,id:&str,request:&Value)->Result<Option<ReadOnlyUpgradeCompletion>,String>{
+ let _serial=SERIAL.lock().map_err(|_|failure())?;let path=directory(base,false)?.ok_or_else(failure)?;let _writer=WriterLock::acquire(&path)?;
+ let records=load(&path)?;let scope=scoped_digest(base,target)?;let request=digest(request);
+ let record=records.iter().find(|r|r.id==id&&r.target_digest==scope&&r.operation=="upgrade"&&r.request_digest==request).ok_or_else(failure)?;
+ if record.state=="verified_target_outcome"&&record.response_ok==Some(true)&&record.observed_at_ms.is_some_and(|at|at>=record.recorded_at_ms){return Ok(None)}
+ untouched_upgrade(&records,&scope,id,&request)?;
+ let original=UpgradeNotApplied{id:id.into(),scope:scope.clone(),request,snapshot:snapshot(&records,&scope)?,issued:std::time::Instant::now()};let challenge=original.challenge();
+ Ok(Some(ReadOnlyUpgradeCompletion{original,challenge}))
+}
+pub(super) fn verify_read_only_upgrade_completed(base:&Path,target:&Value,request:&Value,ticket:ReadOnlyUpgradeCompletion,proof:&Value)->Result<(),String>{
+ const FIELDS:&[&str]=&["schema","vpn_observation","pending_intent_stage","pending_registered","guard_migration_present","guard_migration_already_complete_verified","guard_observation","guard_observation_error","wallet_release_present","old_guest_package_members","old_guest_feature","challenge","request_sha256","installed_manifest_sha256","intent_present","exact_completion","package_mismatches","conformance_error","undeclared_members","removed_empty_directories","custody_configuration_and_services_preserved","mutation_performed","upgrade_completed_verified"];
+ if proof.as_object().is_none_or(|v|v.len()!=FIELDS.len()||!FIELDS.iter().all(|name|v.contains_key(*name)))
+  ||proof["schema"]!="nodenetwork-upgrade-observation-v1"||proof["challenge"]!=ticket.challenge
+  ||proof["request_sha256"]!=digest(request)||proof["installed_manifest_sha256"]!=request["parameters"]["manifest_sha256"]
+  ||proof["intent_present"]!=false||proof["exact_completion"]!=true||proof["upgrade_completed_verified"]!=true
+  ||proof["mutation_performed"]!=false||proof["custody_configuration_and_services_preserved"]!=true
+  ||!proof["conformance_error"].is_null()||proof["package_mismatches"]!=json!([])||proof["undeclared_members"]!=json!([])||proof["removed_empty_directories"]!=json!([])
+  ||!proof["pending_intent_stage"].is_null()||!proof["pending_registered"].is_null()||proof["guard_migration_present"]!=false
+  ||proof["guard_migration_already_complete_verified"]!=false||!proof["guard_observation"].is_null()||!proof["guard_observation_error"].is_null()
+  ||proof["wallet_release_present"]!=false||proof["old_guest_package_members"]!=json!([])||!proof["old_guest_feature"].is_null()||!proof["vpn_observation"].is_object(){return Err(failure())}
+ let ticket=ticket.original;
+ let _serial=SERIAL.lock().map_err(|_|failure())?;let path=directory(base,false)?.ok_or_else(failure)?;let _writer=WriterLock::acquire(&path)?;
+ let mut records=load(&path)?;let scope=scoped_digest(base,target)?;
+ if ticket.issued.elapsed()>std::time::Duration::from_secs(120)||scope!=ticket.scope||digest(request)!=ticket.request||snapshot(&records,&scope)?!=ticket.snapshot{return Err(failure())}
+ untouched_upgrade(&records,&scope,&ticket.id,&ticket.request)?;
+ let record=records.iter_mut().find(|r|r.id==ticket.id).ok_or_else(failure)?;let observed=now()?;
+ if observed<record.observed_at_ms.unwrap_or(record.recorded_at_ms){return Err(failure())}
+ record.state="verified_target_outcome".into();record.response_ok=Some(true);record.observed_at_ms=Some(observed);write(&path,record,false)
+}
+
+pub(super) fn verify_upgrade_completed(base:&Path,target:&Value,request:&Value,ticket:UpgradeNotApplied,proof:&Value)->Result<(),String>{
+ let expected=vec![json!("lib/guest-tools/bin"),json!("lib/guest-tools/lib"),json!("lib/guest-tools")];
+ if proof["schema"]!="nodenetwork-upgrade-observation-v1"||proof["request_sha256"]!=digest(request)
+  ||proof["installed_manifest_sha256"]!=request["parameters"]["manifest_sha256"]||proof["intent_present"]!=false
+  ||proof["exact_completion"]!=true||proof["upgrade_completed_verified"]!=true||proof["mutation_performed"]!=true
+  ||proof["custody_configuration_and_services_preserved"]!=true||!proof["conformance_error"].is_null()
+  ||proof["package_mismatches"]!=json!([])||proof["undeclared_members"]!=json!([])
+  ||proof["removed_empty_directories"]!=json!(expected){return Err(failure())}
+ let _serial=SERIAL.lock().map_err(|_|failure())?;let path=directory(base,false)?.ok_or_else(failure)?;let _writer=WriterLock::acquire(&path)?;
+ let mut records=load(&path)?;let scope=scoped_digest(base,target)?;
+ if ticket.issued.elapsed()>std::time::Duration::from_secs(120)||scope!=ticket.scope||digest(request)!=ticket.request||snapshot(&records,&scope)?!=ticket.snapshot{return Err(failure())}
+ untouched_upgrade(&records,&scope,&ticket.id,&ticket.request)?;
+ let record=records.iter_mut().find(|r|r.id==ticket.id).ok_or_else(failure)?;let observed=now()?;
+ if observed<record.observed_at_ms.unwrap_or(record.recorded_at_ms){return Err(failure())}
+ record.state="verified_target_outcome".into();record.response_ok=Some(true);record.observed_at_ms=Some(observed);write(&path,record,false)
+}
+
+pub(super) struct GatewayStartObservation {
+    id: String,
+    scope: String,
+    snapshot: String,
+    issued: std::time::Instant,
+}
+
+pub(super) fn gateway_start_digest() -> String {
+    digest(&json!({"version":1,"operation":"start","parameters":{}}))
+}
+
+fn pending_gateway_start<'a>(records: &'a [Record], scope: &str) -> Result<&'a Record, String> {
+    let mut scoped = records.iter().filter(|record| record.target_digest == scope);
+    let Some(original) = scoped.next() else { return Err(failure()); };
+    if original.operation != "start" || original.request_digest != gateway_start_digest()
+        || original.state != "uncertain" || original.response_ok.is_some()
+        || original.observed_at_ms.is_none_or(|at| at < original.recorded_at_ms)
+        || scoped.any(|record| record.recorded_at_ms >= original.recorded_at_ms
+            || matches!(record.state.as_str(), "dispatch_intent" | "uncertain"))
+    {
+        return Err("Only the latest exact uncertain gateway start is eligible for observation.".into());
+    }
+    Ok(original)
+}
+
+pub(super) fn gateway_start_observation(base: &Path, target: &Value) -> Result<GatewayStartObservation, String> {
+    let _serial = SERIAL.lock().map_err(|_| failure())?;
+    let path = directory(base, false)?.ok_or_else(failure)?;
+    let _writer = WriterLock::acquire(&path)?;
+    let scope = scoped_digest(base, target)?;
+    let records = load(&path)?;
+    Ok(GatewayStartObservation {
+        id: pending_gateway_start(&records, &scope)?.id.clone(),
+        snapshot: snapshot(&records, &scope)?, scope, issued: std::time::Instant::now(),
+    })
+}
+
+impl GatewayStartObservation {
+    pub(super) fn challenge(&self) -> String {
+        digest(&json!([self.id, self.scope, self.snapshot, now().unwrap_or(0)]))
+    }
+}
+
+pub(super) fn record_gateway_start_absence(base: &Path, target: &Value, observation: GatewayStartObservation) -> Result<(), String> {
+    let _serial = SERIAL.lock().map_err(|_| failure())?;
+    let path = directory(base, false)?.ok_or_else(failure)?;
+    let _writer = WriterLock::acquire(&path)?;
+    let scope = scoped_digest(base, target)?;
+    let records = load(&path)?;
+    let mut original = pending_gateway_start(&records, &scope)?.clone();
+    let observed = now()?;
+    if scope != observation.scope || original.id != observation.id
+        || snapshot(&records, &scope)? != observation.snapshot
+        || observation.issued.elapsed() > std::time::Duration::from_secs(120)
+        || observed < original.observed_at_ms.unwrap_or(original.recorded_at_ms)
+    {
+        return Err("The original gateway start or observation changed. The journal remains unresolved.".into());
+    }
+    original.state = "verified_gateway_start_not_applied".into();
+    original.response_ok = Some(false);
+    original.observed_at_ms = Some(observed);
+    write(&path, &original, false)
 }
 
 pub(super) struct TransportNotApplied {id:String,scope:String,request:String,snapshot:String,issued:std::time::Instant,recorded_at_ms:u64,readiness:bool}
@@ -362,7 +511,7 @@ impl Dispatch {
     }
     fn begin_with_digest(base:&Path,target:&Value,operation:&str,request_digest:String,retry:Option<BootstrapRetry>,guest_stop:Option<&str>,replacement:Option<UpdateReplacement>)->Result<Self,String>{
         let _serial = SERIAL.lock().map_err(|_| failure())?;
-        if !matches!(operation, "authorization_stage" | "update_stage" | "bare_bootstrap_rollback" | "bootstrap" | "install" | "identity_generate" | "network_formation_prepare" | "network_formation_sign" | "network_transport_prepare" | "network_transport_sign" | "treasury_prepare" | "treasury_send_prepare" | "treasury_send_submit" | "guest_create" | "guest_resume" | "guest_stop" | "guest_remove" | "formation_prepare" | "genesis_stage" | "genesis_bind" | "commission" | "register" | "vpn_enroll" | "vpn_stop" | "vpn_resume" | "boot_policy" | "gateway_admission_prepare" | "gateway_admission_sign" | "gateway_install" | "gateway_target_generate" | "gateway_target_commission" | "start" | "stop" | "restart" | "upgrade" | "uninstall") { return Err(failure()); }
+        if !journaled_operation(operation) { return Err(failure()); }
         let directory = directory(base, true)?.ok_or_else(failure)?;
         let _writer = WriterLock::acquire(&directory)?;
         let records = load(&directory)?;
@@ -408,9 +557,104 @@ impl Dispatch {
 }
 
 /// No retries, clearing, or inferred failure. A target status can reconcile
-/// only the matching original custody preparation, Genesis staging or Genesis bind.
+/// only the matching original operation with an independently verified receipt.
+pub(super) fn reconcile_controller_ssh(base:&Path,target:&Value,request_digest:&str,expected:&Value)->Result<(),String>{
+    if !pin(request_digest){return Err(failure())}
+    let _serial=SERIAL.lock().map_err(|_|failure())?;
+    let directory=directory(base,false)?.ok_or_else(failure)?;
+    let _writer=WriterLock::acquire(&directory)?;
+    let records=load(&directory)?;
+    if serde_json::to_value(&records).map_err(|_|failure())?!=expected["records"]{return Err("Original SSH repair journal changed; no reconciliation was recorded".into())}
+    let scope=scoped_digest(base,target)?;
+    let mut record=records.iter().filter(|r|r.target_digest==scope).max_by_key(|r|r.recorded_at_ms).cloned().ok_or_else(failure)?;
+    if record.operation!="controller_ssh_repair"||record.request_digest!=request_digest||!matches!(record.state.as_str(),"dispatch_intent"|"uncertain")
+        ||records.iter().any(|r|r.target_digest==scope&&r.id!=record.id&&r.recorded_at_ms>=record.recorded_at_ms){return Err(failure())}
+    record.state="verified_target_outcome".into();record.observed_at_ms=Some(now()?);record.response_ok=Some(true);
+    write(&directory,&record,false)
+}
+
+/// One original failed metadata request, observed by the bounded native cleanup.
+/// It cannot reconcile a caller-selected request, grant authority, or replay it.
+pub(crate) fn reconcile_gateway_metadata_rejection(base:&Path,target:&Value,proof:&Value)->Result<(),String>{
+ if *target!=json!({"kind":"remote","host":"167.86.83.83","port":22,"root":"/opt/synergy"})
+  ||proof["ok"]!=true||proof["result"]["schema"]!="synergy-gateway-access-cleanup-v1"
+  ||proof["result"]["authorization_outcome"]!="rejected_before_write"
+  ||proof["result"]["host"]!="167.86.83.83"||proof["result"]["account"]["uid"]!=61900
+  ||proof["result"]["controller_sha256"]!="2c6f3ca6e1f57e4af35ce4170c11f56f904af51042d092be90cb7ccba2a5e285"
+  ||proof["result"]["policy_sha256"]!="85cb993c6a5e99b41480166a3a418dd9e668e3ef3d06bd0ac602bfdbc0b19513"
+  ||proof["result"]["record_sha256"]!="64c89d965abf9a3904f41fcdc22e2aff3f8169dbced0d4dfcd8f3018ffa81bd5"
+  ||!proof["review_sha256"].as_str().is_some_and(pin)
+  ||proof["review_sha256"]!=digest(&proof["result"]){return Err(failure())}
+ let _serial=SERIAL.lock().map_err(|_|failure())?;
+ let path=directory(base,false)?.ok_or_else(failure)?;let _writer=WriterLock::acquire(&path)?;
+ let scope=scoped_digest(base,target)?;let records=load(&path)?;
+ let mut original=records.iter().find(|r|r.id=="b11b6b8eb3e5b2a6c079469806f880fca8bf2c3924db2eef630a703bd1370b60").ok_or_else(failure)?.clone();
+ if original.target_digest!=scope||original.operation!="gateway_metadata_restore"
+  ||original.request_digest!="7bad96dfbca8825775bebe9537f29175e3e3f0b3fd7019f45953d2f065276b80"
+  ||records.iter().any(|r|r.target_digest==scope&&r.id!=original.id&&matches!(r.state.as_str(),"dispatch_intent"|"uncertain")){return Err(failure())}
+ if original.state=="verified_gateway_metadata_not_applied"&&original.response_ok==Some(false){return Ok(())}
+ if original.state!="uncertain"||original.response_ok.is_some(){return Err(failure())}
+ let observed=now()?;if original.observed_at_ms.is_none_or(|at|at>observed){return Err(failure())}
+ original.state="verified_gateway_metadata_not_applied".into();original.response_ok=Some(false);original.observed_at_ms=Some(observed);
+ write(&path,&original,false)
+}
+/// A short-lived native observation ticket, never a grant or dispatch request.
+/// Public pins originate in the authenticated native installation/provider owner.
+pub(super) struct VpnResumeFailure {
+ id:String,scope:String,request:String,snapshot:String,expected:Value,
+ challenge:String,issued:std::time::Instant,
+}
+impl VpnResumeFailure {pub(super) fn challenge(&self)->&str{&self.challenge}}
+fn vpn_resume_failure_candidate<'a>(records:&'a [Record],scope:&str,request:&str)->Result<&'a Record,String>{
+ let mut candidates=records.iter().filter(|r|r.target_digest==scope&&r.operation=="vpn_resume"&&r.request_digest==request
+  &&r.state=="uncertain"&&r.response_ok.is_none()&&r.observed_at_ms.is_some_and(|at|at>=r.recorded_at_ms));
+ let record=candidates.next().ok_or_else(failure)?;
+ if candidates.next().is_some()||records.iter().any(|r|r.target_digest==scope&&r.id!=record.id
+  &&(r.recorded_at_ms>=record.recorded_at_ms||matches!(r.state.as_str(),"dispatch_intent"|"uncertain"))){return Err(failure())}Ok(record)
+}
+fn vpn_failure_pins(target:&Value,expected:&Value)->Result<(),String>{
+ use base64::Engine;
+ let fields=["binding","provider_sha256","account_id","peer_id","name","ip","original_enrollment_sha256","original_server_binding_sha256","wireguard_public_key"];
+ if expected.as_object().is_none_or(|o|o.len()!=fields.len()||fields.iter().any(|k|!o.contains_key(*k)))
+  ||expected["binding"]["target_sha256"]!=digest(target)
+  ||["provider_sha256","original_enrollment_sha256","original_server_binding_sha256"].iter().any(|k|!expected[*k].as_str().is_some_and(pin))
+  ||["manifest_sha256","formation_sha256"].iter().any(|k|!expected["binding"][*k].as_str().is_some_and(pin))
+  ||!expected["binding"]["network_id"].as_str().is_some_and(|s|!s.is_empty()&&s.len()<=128)
+  ||!expected["binding"]["chain_id"].as_u64().is_some_and(|v|v>0)
+  ||["account_id","peer_id","name"].iter().any(|k|!expected[*k].as_str().is_some_and(|s|!s.is_empty()&&s.len()<=128&&s.is_ascii()&&!s.bytes().any(|b|b.is_ascii_control())))
+  ||!expected["ip"].as_str().is_some_and(|s|s.parse::<std::net::IpAddr>().is_ok())
+  ||!expected["wireguard_public_key"].as_str().is_some_and(|s|base64::engine::general_purpose::STANDARD.decode(s).is_ok_and(|v|v.len()==32&&v.iter().any(|b|*b!=0))){return Err(failure())}Ok(())
+}
+pub(super) fn vpn_resume_failure_ticket(base:&Path,target:&Value,request:&str,expected:&Value)->Result<VpnResumeFailure,String>{
+ if !pin(request){return Err(failure())}vpn_failure_pins(target,expected)?;
+ let _serial=SERIAL.lock().map_err(|_|failure())?;let path=directory(base,false)?.ok_or_else(failure)?;let _writer=WriterLock::acquire(&path)?;
+ let records=load(&path)?;let scope=scoped_digest(base,target)?;
+ let record=vpn_resume_failure_candidate(&records,&scope,request)?;
+ let snapshot=snapshot(&records,&scope)?;
+ let challenge=digest(&json!(["vpn-resume-failure-v1",record.id,scope,request,snapshot,expected,now()?,std::process::id()]));
+ Ok(VpnResumeFailure{id:record.id.clone(),scope,request:request.into(),snapshot,expected:expected.clone(),challenge,issued:std::time::Instant::now()})
+}
+pub(super) fn verify_vpn_resume_failed(base:&Path,target:&Value,ticket:VpnResumeFailure,local:&Value,provider:&Value)->Result<(),String>{
+ vpn_failure_pins(target,&ticket.expected)?;
+ if ticket.issued.elapsed()>std::time::Duration::from_secs(120)
+  ||local["schema"]!="nodenetwork-vpn-reauthorization-preflight-v1"||local["challenge"]!=ticket.challenge||local["request_sha256"]!=ticket.request
+  ||local["resume_consumed"]!=true||local["resume_audit_count"]!=1||local["resume_grant_present"]!=false
+  ||local["daemon_status"]!="NeedsLogin"||local["node_stopped"]!=true||local["mutation_performed"]!=false
+  ||["binding","original_enrollment_sha256","original_server_binding_sha256","wireguard_public_key"].iter().any(|k|local[*k]!=ticket.expected[*k])
+  ||provider["schema"]!="nodenetwork-vpn-bound-peer-observation-v1"||provider["peer_present"]!=false||provider["peer_absence_verified"]!=true
+  ||provider["connected"]!=false||provider["mutation_performed"]!=false
+  ||["binding","provider_sha256","account_id","peer_id","name","ip"].iter().any(|k|provider[*k]!=ticket.expected[*k]){return Err(failure())}
+ let _serial=SERIAL.lock().map_err(|_|failure())?;let path=directory(base,false)?.ok_or_else(failure)?;let _writer=WriterLock::acquire(&path)?;
+ let mut records=load(&path)?;let scope=scoped_digest(base,target)?;
+ if scope!=ticket.scope||snapshot(&records,&scope)?!=ticket.snapshot{return Err("Original VPN resume journal changed during observation; nothing reconciled".into())}
+ if vpn_resume_failure_candidate(&records,&scope,&ticket.request)?.id!=ticket.id{return Err(failure())}
+ let record=records.iter_mut().find(|r|r.id==ticket.id).ok_or_else(failure)?;let observed=now()?;
+ if observed<record.observed_at_ms.unwrap_or(record.recorded_at_ms){return Err(failure())}
+ record.state="verified_vpn_resume_failed".into();record.response_ok=Some(false);record.observed_at_ms=Some(observed);write(&path,record,false)
+}
+
 pub(crate) fn reconcile_verified(base:&Path,target:&Value,operation:&str,request_digest:&str)->Result<bool,String>{
-    if !matches!(operation,"vpn_stop"|"vpn_resume"|"boot_policy"|"gateway_admission_prepare"|"gateway_admission_sign"|"gateway_install"|"gateway_target_generate"|"gateway_target_commission"|"authorization_stage"|"update_stage"|"identity_generate"|"network_formation_prepare" | "network_formation_sign" | "network_transport_prepare" | "network_transport_sign" | "treasury_prepare" | "treasury_send_prepare" | "treasury_send_submit" | "guest_create" | "guest_resume" | "guest_stop" | "formation_prepare"|"genesis_stage"|"genesis_bind")||!pin(request_digest){return Err(failure());}
+    if !reconcilable_operation(operation) || !pin(request_digest) { return Err(failure()); }
     let _serial=SERIAL.lock().map_err(|_|failure())?;
     let Some(directory)=directory(base,false)? else{return Ok(false);};
     let _writer=WriterLock::acquire(&directory)?;
@@ -522,6 +766,80 @@ pub(crate) fn reconcile_guest_stopped(base:&Path,target:&Value,resume:&str,stop:
  use super::*;
  struct Cleanup(PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
  fn scratch()->Cleanup{static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);let p=std::env::temp_dir().canonicalize().unwrap().join(format!("nn-incarnation-{}-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));fs::create_dir(&p).unwrap();Cleanup(p)}
+ #[test]fn exact_guest_remove_readback_preserves_original_uncertain_request(){
+  let c=scratch();let target=json!({"kind":"remote","host":"73.79.66.255","port":5619,"root":"/opt/synergy"});
+  let request=json!({"version":1,"operation":"guest_remove","parameters":{"guest_id":"validator-05"}});
+  Dispatch::begin(&c.0,&target,"guest_remove",&request).unwrap().finish(&Err("lost result".into())).unwrap();
+  let path=directory(&c.0,false).unwrap().unwrap();let original=load(&path).unwrap().remove(0);
+  reconcile_verified(&c.0,&target,"guest_remove",&"f".repeat(64)).unwrap();
+  assert!(load(&path).unwrap()[0]==original);
+  reconcile_verified(&c.0,&target,"guest_remove",&digest(&request)).unwrap();
+  let verified=load(&path).unwrap().remove(0);assert_eq!(verified.id,original.id);assert_eq!(verified.request_digest,original.request_digest);assert_eq!(verified.recorded_at_ms,original.recorded_at_ms);assert_eq!(verified.state,"verified_target_outcome");assert_eq!(verified.response_ok,Some(true));
+  reconcile_verified(&c.0,&target,"guest_remove",&digest(&request)).unwrap();assert_eq!(load(&path).unwrap().len(),1);
+ }
+ fn pure_upgrade_proof(request:&Value,challenge:&str)->Value{json!({"schema":"nodenetwork-upgrade-observation-v1","vpn_observation":{},"pending_intent_stage":null,"pending_registered":null,"guard_migration_present":false,"guard_migration_already_complete_verified":false,"guard_observation":null,"guard_observation_error":null,"wallet_release_present":false,"old_guest_package_members":[],"old_guest_feature":null,"challenge":challenge,"request_sha256":digest(request),"installed_manifest_sha256":request["parameters"]["manifest_sha256"],"intent_present":false,"exact_completion":true,"upgrade_completed_verified":true,"mutation_performed":false,"custody_configuration_and_services_preserved":true,"conformance_error":null,"package_mismatches":[],"undeclared_members":[],"removed_empty_directories":[]})}
+ #[test]fn pure_read_upgrade_completion_is_exact_closed_fresh_and_preserves_original_identity(){
+  let c=scratch();let target=json!({"kind":"remote","host":"62.146.182.209","port":22,"root":"/opt/synergy"});let request=json!({"version":1,"operation":"upgrade","parameters":{"release_id":"exact","manifest_sha256":"a".repeat(64)}});
+  Dispatch::begin(&c.0,&target,"upgrade",&request).unwrap().finish(&Err("lost ACK".into())).unwrap();let path=directory(&c.0,false).unwrap().unwrap();let original=load(&path).unwrap().remove(0);
+  let ticket=read_only_upgrade_completion_ticket(&c.0,&target,&original.id,&request).unwrap().unwrap();assert_eq!(ticket.challenge(),ticket.challenge());let template=pure_upgrade_proof(&request,ticket.challenge());
+  for field in template.as_object().unwrap().keys(){let ticket=read_only_upgrade_completion_ticket(&c.0,&target,&original.id,&request).unwrap().unwrap();let mut missing=pure_upgrade_proof(&request,ticket.challenge());missing.as_object_mut().unwrap().remove(field);assert!(verify_read_only_upgrade_completed(&c.0,&target,&request,ticket,&missing).is_err(),"missing {field}");}
+  for(field,value)in[("challenge",json!("f".repeat(64))),("request_sha256",json!("f".repeat(64))),("installed_manifest_sha256",json!("f".repeat(64))),("schema",json!("foreign")),("mutation_performed",json!(true)),("intent_present",json!(true)),("exact_completion",json!(false)),("upgrade_completed_verified",json!(false)),("custody_configuration_and_services_preserved",json!(false)),("conformance_error",json!("error")),("package_mismatches",json!(["member"])),("undeclared_members",json!(["member"])),("removed_empty_directories",json!(["lib/guest-tools"])),("guard_migration_present",json!(true)),("pending_intent_stage",json!("commissioned")),("wallet_release_present",json!(true)),("unexpected",json!(true))]{
+   let ticket=read_only_upgrade_completion_ticket(&c.0,&target,&original.id,&request).unwrap().unwrap();let mut wrong=pure_upgrade_proof(&request,ticket.challenge());wrong[field]=value;assert!(verify_read_only_upgrade_completed(&c.0,&target,&request,ticket,&wrong).is_err(),"{field}");assert!(load(&path).unwrap()[0]==original);
+  }
+  let mut stale=read_only_upgrade_completion_ticket(&c.0,&target,&original.id,&request).unwrap().unwrap();let proof=pure_upgrade_proof(&request,stale.challenge());stale.original.issued-=std::time::Duration::from_secs(121);assert!(verify_read_only_upgrade_completed(&c.0,&target,&request,stale,&proof).is_err());
+  let ticket=read_only_upgrade_completion_ticket(&c.0,&target,&original.id,&request).unwrap().unwrap();let proof=pure_upgrade_proof(&request,ticket.challenge());assert!(verify_read_only_upgrade_completed(&c.0,&json!({"host":"foreign"}),&request,ticket,&proof).is_err());
+  let ticket=read_only_upgrade_completion_ticket(&c.0,&target,&original.id,&request).unwrap().unwrap();let proof=pure_upgrade_proof(&request,ticket.challenge());let mut other=request.clone();other["parameters"]["release_id"]=json!("other");assert!(verify_read_only_upgrade_completed(&c.0,&target,&other,ticket,&proof).is_err());
+  let ticket=read_only_upgrade_completion_ticket(&c.0,&target,&original.id,&request).unwrap().unwrap();let proof=pure_upgrade_proof(&request,ticket.challenge());let mut changed=original.clone();changed.observed_at_ms=Some(original.observed_at_ms.unwrap()+1);write(&path,&changed,false).unwrap();assert!(verify_read_only_upgrade_completed(&c.0,&target,&request,ticket,&proof).is_err());write(&path,&original,false).unwrap();
+  let ticket=read_only_upgrade_completion_ticket(&c.0,&target,&original.id,&request).unwrap().unwrap();let proof=pure_upgrade_proof(&request,ticket.challenge());verify_read_only_upgrade_completed(&c.0,&target,&request,ticket,&proof).unwrap();let final_record=load(&path).unwrap().remove(0);
+  assert_eq!(final_record.id,original.id);assert_eq!(final_record.request_digest,original.request_digest);assert_eq!(final_record.recorded_at_ms,original.recorded_at_ms);assert_eq!(final_record.state,"verified_target_outcome");assert_eq!(final_record.response_ok,Some(true));
+  assert!(read_only_upgrade_completion_ticket(&c.0,&target,&original.id,&request).unwrap().is_none());assert!(load(&path).unwrap()[0]==final_record);assert!(require_resumable_scope(&c.0,&target).is_ok());
+ }
+ #[test]fn original_upgrade_completion_requires_full_exact_proof_and_preserves_identity(){
+  let c=scratch();let target=json!({"host":"pinned","root":"/opt/synergy"});let request=json!({"version":1,"operation":"upgrade","parameters":{"release_id":"exact","manifest_sha256":"a".repeat(64)}});
+  Dispatch::begin(&c.0,&target,"upgrade",&request).unwrap().finish(&Err("lost result".into())).unwrap();
+  let path=directory(&c.0,false).unwrap().unwrap();let original=load(&path).unwrap().remove(0);
+  let proof=json!({"schema":"nodenetwork-upgrade-observation-v1","request_sha256":digest(&request),"installed_manifest_sha256":"a".repeat(64),"intent_present":false,"exact_completion":true,"upgrade_completed_verified":true,"mutation_performed":true,"custody_configuration_and_services_preserved":true,"conformance_error":null,"package_mismatches":[],"undeclared_members":[],"removed_empty_directories":["lib/guest-tools/bin","lib/guest-tools/lib","lib/guest-tools"]});
+  for field in ["exact_completion","upgrade_completed_verified","custody_configuration_and_services_preserved"]{
+   let mut wrong=proof.clone();wrong[field]=json!(false);let ticket=upgrade_not_applied_ticket(&c.0,&target,&original.id,&request).unwrap();
+   assert!(verify_upgrade_completed(&c.0,&target,&request,ticket,&wrong).is_err());assert_eq!(load(&path).unwrap()[0].state,"uncertain");
+  }
+  let ticket=upgrade_not_applied_ticket(&c.0,&target,&original.id,&request).unwrap();verify_upgrade_completed(&c.0,&target,&request,ticket,&proof).unwrap();
+  let final_record=load(&path).unwrap().remove(0);assert_eq!(final_record.id,original.id);assert_eq!(final_record.request_digest,original.request_digest);assert_eq!(final_record.state,"verified_target_outcome");assert_eq!(final_record.response_ok,Some(true));
+  assert!(upgrade_not_applied_ticket(&c.0,&target,&original.id,&request).is_err());
+ }
+ #[test]fn exact_gateway_metadata_rejection_preserves_request_and_fails_closed_on_foreign_proof(){
+  let c=scratch();let target=json!({"kind":"remote","host":"167.86.83.83","port":22,"root":"/opt/synergy"});let path=directory(&c.0,true).unwrap().unwrap();
+  let record=Record{version:1,id:"b11b6b8eb3e5b2a6c079469806f880fca8bf2c3924db2eef630a703bd1370b60".into(),target_digest:scoped_digest(&c.0,&target).unwrap(),request_digest:"7bad96dfbca8825775bebe9537f29175e3e3f0b3fd7019f45953d2f065276b80".into(),operation:"gateway_metadata_restore".into(),recorded_at_ms:1,observed_at_ms:Some(2),state:"uncertain".into(),response_ok:None};write(&path,&record,true).unwrap();
+  let mut proof=json!({"ok":true,"review_sha256":"a".repeat(64),"result":{"schema":"synergy-gateway-access-cleanup-v1","authorization_outcome":"rejected_before_write","host":"167.86.83.83","account":{"uid":61900},"controller_sha256":"2c6f3ca6e1f57e4af35ce4170c11f56f904af51042d092be90cb7ccba2a5e285","policy_sha256":"85cb993c6a5e99b41480166a3a418dd9e668e3ef3d06bd0ac602bfdbc0b19513","record_sha256":"64c89d965abf9a3904f41fcdc22e2aff3f8169dbced0d4dfcd8f3018ffa81bd5"}});
+  proof["review_sha256"]=json!(digest(&proof["result"]));
+  let mut wrong=proof.clone();wrong["result"]["policy_sha256"]=json!("f".repeat(64));assert!(reconcile_gateway_metadata_rejection(&c.0,&target,&wrong).is_err());assert!(reconcile_gateway_metadata_rejection(&c.0,&json!({"host":"foreign"}),&proof).is_err());assert!(load(&path).unwrap()[0]==record);
+  reconcile_gateway_metadata_rejection(&c.0,&target,&proof).unwrap();let final_record=load(&path).unwrap().remove(0);assert_eq!(final_record.request_digest,record.request_digest);assert_eq!(final_record.id,record.id);assert_eq!(final_record.state,"verified_gateway_metadata_not_applied");assert_eq!(final_record.response_ok,Some(false));reconcile_gateway_metadata_rejection(&c.0,&target,&proof).unwrap();
+ }
+ #[test]fn gateway_control_origin_survives_upgrade_but_not_pending_mutations_or_a_new_incarnation(){
+  let c=scratch();let target=json!({"host":"pinned"});let install=json!({"operation":"gateway_install","master":"original"});
+  Dispatch::begin(&c.0,&target,"gateway_install",&install).unwrap().finish(&Ok(json!({"version":1,"ok":true}))).unwrap();
+  Dispatch::begin(&c.0,&target,"upgrade",&json!({"master":"new"})).unwrap().finish(&Ok(json!({"version":1,"ok":true}))).unwrap();
+  assert_eq!(installed_gateway_origin(&c.0,&target,&digest(&install)).unwrap()["request_digest"],digest(&install));
+  assert!(installed_gateway_origin(&c.0,&target,&"f".repeat(64)).is_err());
+  Dispatch::begin(&c.0,&target,"stop",&json!({"attempt":1})).unwrap().finish(&Err("lost".into())).unwrap();
+  assert!(installed_gateway_origin(&c.0,&target,&digest(&install)).is_err());
+  let d=scratch();Dispatch::begin(&d.0,&target,"gateway_install",&install).unwrap().finish(&Ok(json!({"version":1,"ok":true}))).unwrap();
+  Dispatch::begin(&d.0,&target,"uninstall",&json!({"scope":"exact"})).unwrap().finish(&Ok(json!({"version":1,"ok":true}))).unwrap();
+  assert!(installed_gateway_origin(&d.0,&target,&digest(&install)).is_err());
+ }
+ #[test]fn controller_ssh_repair_positive_reconcile_is_exact_snapshot_cas(){
+  let c=scratch();let target=json!({"host":"pinned"});let request=json!({"operation":"controller_ssh_repair","release":"fixed"});
+  Dispatch::begin(&c.0,&target,"controller_ssh_repair",&request).unwrap().finish(&Err("lost".into())).unwrap();
+  let expected=inspect(&c.0).unwrap();let key=digest(&request);
+  assert!(reconcile_controller_ssh(&c.0,&json!({"host":"foreign"}),&key,&expected).is_err());
+  let mut stale=expected.clone();stale["records"][0]["request_digest"]=json!("f".repeat(64));
+  assert!(reconcile_controller_ssh(&c.0,&target,&key,&stale).is_err());
+  assert!(reconcile_controller_ssh(&c.0,&target,&"e".repeat(64),&expected).is_err());
+  assert_eq!(inspect(&c.0).unwrap(),expected);
+  reconcile_controller_ssh(&c.0,&target,&key,&expected).unwrap();
+  let observed=inspect(&c.0).unwrap();assert_eq!(observed["records"][0]["state"],"verified_target_outcome");
+  assert_eq!(observed["records"][0]["response_ok"],true);
+ }
  #[test]fn treasury_nonapplication_is_fresh_exact_false_cas_and_durable_before_release(){
  let c=scratch();let target=json!({"host":"pinned"});let r=json!({"version":1,"operation":"treasury_send_prepare","parameters":{"nonce":0}});
  Dispatch::begin(&c.0,&target,"treasury_send_prepare",&r).unwrap().finish(&Err("lost".into())).unwrap();
@@ -751,14 +1069,91 @@ pub(crate) fn reconcile_guest_stopped(base:&Path,target:&Value,resume:&str,stop:
   assert!(reconcile_verified(&c.0,&t,"boot_policy",&digest(&q)).unwrap());require_resumable_scope(&c.0,&t).unwrap();
   Dispatch::begin(&c.0,&t,"boot_policy",&q).unwrap().finish(&Ok(json!({"version":1,"ok":true}))).unwrap();
  }
- #[test]fn gateway_admission_lost_reply_requires_exact_owner_observation_before_new_grant(){
-  for operation in ["gateway_admission_prepare","gateway_admission_sign","gateway_install","gateway_target_generate","gateway_target_commission"]{
+ #[test]fn original_r1_proof_observation_reconciles_only_same_target_operation_and_request(){
+  for operation in ["r1_identity_prove","r1_identity_rebind"]{
+   let c=scratch();let target=json!({"kind":"remote","host":"validator.example","port":22,"root":"/opt/synergy"});
+   let request=json!({"version":1,"operation":operation,"parameters":{"PUBLIC":"SYNTHETIC-ONLY"}});
+   Dispatch::begin(&c.0,&target,operation,&request).unwrap().finish(&Err("original response lost".into())).unwrap();
+   assert!(require_resumable_scope(&c.0,&target).is_err());
+   let foreign=json!({"kind":"remote","host":"other.example","port":22,"root":"/opt/synergy"});
+   let other=if operation=="r1_identity_prove"{"r1_identity_rebind"}else{"r1_identity_prove"};
+   assert!(!reconcile_verified(&c.0,&foreign,operation,&digest(&request)).unwrap());
+   assert!(!reconcile_verified(&c.0,&target,other,&digest(&request)).unwrap());
+   assert!(!reconcile_verified(&c.0,&target,operation,&"f".repeat(64)).unwrap());
+   assert!(require_resumable_scope(&c.0,&target).is_err());
+   assert!(reconcile_verified(&c.0,&target,operation,&digest(&request)).unwrap());
+   require_resumable_scope(&c.0,&target).unwrap();
+   assert!(!reconcile_verified(&c.0,&target,operation,&digest(&request)).unwrap());
+   let records=inspect(&c.0).unwrap();assert_eq!(records["records"].as_array().unwrap().len(),1);
+   assert_eq!(records["records"][0]["request_digest"],digest(&request));
+   assert_eq!(records["records"][0]["state"],"verified_target_outcome");
+  }
+ }
+ #[test]fn gateway_and_sentry_lost_replies_require_exact_owner_observation_before_new_grant(){
+  for operation in ["gateway_admission_prepare","gateway_admission_sign","gateway_install","gateway_target_generate","gateway_target_commission","sentry_install","sentry_commission","gateway_route_update","validator_ingress_update"]{
    let c=scratch();let t=json!({"kind":"remote","host":"issuer.example","port":22,"root":"/opt/synergy"});let q=json!({"version":1,"operation":operation,"parameters":{"review_sha256":"a".repeat(64)}});
    Dispatch::begin(&c.0,&t,operation,&q).unwrap().finish(&Err("reply lost".into())).unwrap();
    let mut grants=0;if require_resumable_scope(&c.0,&t).is_ok(){grants+=1}assert_eq!(grants,0);
    let foreign=json!({"kind":"remote","host":"other.example","port":22,"root":"/opt/synergy"});assert!(!reconcile_verified(&c.0,&foreign,operation,&digest(&q)).unwrap());assert!(!reconcile_verified(&c.0,&t,operation,&"b".repeat(64)).unwrap());assert!(require_resumable_scope(&c.0,&t).is_err());
    assert!(reconcile_verified(&c.0,&t,operation,&digest(&q)).unwrap());require_resumable_scope(&c.0,&t).unwrap();assert!(!reconcile_verified(&c.0,&t,operation,&digest(&q)).unwrap());
   }
+ }
+ #[test]
+ fn gateway_start_absence_preserves_the_exact_failed_dispatch() {
+     let work = scratch();
+     let target = json!({"kind":"remote","host":"gateway.example","port":22,"root":"/opt/synergy"});
+     let foreign = json!({"kind":"remote","host":"foreign.example","port":22,"root":"/opt/synergy"});
+     let start = json!({"version":1,"operation":"start","parameters":{}});
+     Dispatch::begin(&work.0, &target, "start", &start).unwrap()
+         .finish(&Err("reply lost".into())).unwrap();
+     assert!(require_resumable_scope(&work.0, &target).is_err());
+     assert!(gateway_start_observation(&work.0, &foreign).is_err());
+     let mut stale = gateway_start_observation(&work.0, &target).unwrap();
+     stale.issued -= std::time::Duration::from_secs(121);
+     assert!(record_gateway_start_absence(&work.0, &target, stale).is_err());
+     let observation = gateway_start_observation(&work.0, &target).unwrap();
+     record_gateway_start_absence(&work.0, &target, observation).unwrap();
+     let rows = inspect(&work.0).unwrap();
+     assert_eq!(rows["records"][0]["state"], "verified_gateway_start_not_applied");
+     assert_eq!(rows["records"][0]["request_digest"], gateway_start_digest());
+     assert_eq!(rows["records"][0]["response_ok"], false);
+     require_resumable_scope(&work.0, &target).unwrap();
+     assert!(gateway_start_observation(&work.0, &target).is_err());
+ }
+ fn vpn_failure_fixture()->(Cleanup,Value,Value,Value){
+  use base64::Engine;
+  let c=scratch();let t=json!({"kind":"remote","host":"same.example","port":22,"root":"/opt/synergy"});
+  let q=json!({"version":1,"operation":"vpn_resume","parameters":{}});
+  Dispatch::begin(&c.0,&t,"vpn_resume",&q).unwrap().finish(&Err("lost reply".into())).unwrap();
+  let expected=json!({"binding":{"target_sha256":digest(&t),"manifest_sha256":"a".repeat(64),"formation_sha256":"b".repeat(64),"network_id":"canary","chain_id":99999},
+   "provider_sha256":"c".repeat(64),"account_id":"account","peer_id":"original-peer","name":"val3","ip":"10.69.253.215",
+   "original_enrollment_sha256":"d".repeat(64),"original_server_binding_sha256":"e".repeat(64),"wireguard_public_key":base64::engine::general_purpose::STANDARD.encode([7;32])});
+  (c,t,q,expected)
+ }
+ fn vpn_failure_proofs(ticket:&VpnResumeFailure)->(Value,Value){
+  let e=&ticket.expected;
+  (json!({"schema":"nodenetwork-vpn-reauthorization-preflight-v1","challenge":ticket.challenge,"request_sha256":ticket.request,
+   "resume_consumed":true,"resume_audit_count":1,"resume_grant_present":false,"daemon_status":"NeedsLogin","node_stopped":true,"mutation_performed":false,
+   "binding":e["binding"],"original_enrollment_sha256":e["original_enrollment_sha256"],"original_server_binding_sha256":e["original_server_binding_sha256"],"wireguard_public_key":e["wireguard_public_key"]}),
+   json!({"schema":"nodenetwork-vpn-bound-peer-observation-v1","binding":e["binding"],"provider_sha256":e["provider_sha256"],"account_id":e["account_id"],"peer_id":e["peer_id"],"name":e["name"],"ip":e["ip"],"peer_present":false,"peer_absence_verified":true,"connected":false,"mutation_performed":false}))
+ }
+ #[test]fn vpn_resume_failure_closes_only_the_original_consumed_failure_without_granting_success(){
+  let(c,t,q,e)=vpn_failure_fixture();let before=inspect(&c.0).unwrap();let ticket=vpn_resume_failure_ticket(&c.0,&t,&digest(&q),&e).unwrap();let(local,provider)=vpn_failure_proofs(&ticket);
+  assert!(require_resumable_scope(&c.0,&t).is_err());verify_vpn_resume_failed(&c.0,&t,ticket,&local,&provider).unwrap();
+  let after=inspect(&c.0).unwrap();assert_eq!(after["records"][0]["id"],before["records"][0]["id"]);assert_eq!(after["records"][0]["request_digest"],before["records"][0]["request_digest"]);
+  assert_eq!(after["records"][0]["recorded_at_ms"],before["records"][0]["recorded_at_ms"]);assert_eq!(after["records"][0]["state"],"verified_vpn_resume_failed");assert_eq!(after["records"][0]["response_ok"],false);
+  require_resumable_scope(&c.0,&t).unwrap();assert!(vpn_resume_failure_ticket(&c.0,&t,&digest(&q),&e).is_err());
+ }
+ #[test]fn vpn_resume_failure_refuses_foreign_stale_mutating_or_incomplete_observations(){
+  let(c,t,q,e)=vpn_failure_fixture();let before=inspect(&c.0).unwrap();
+  for (side,key,value) in [(0,"resume_consumed",json!(false)),(0,"resume_audit_count",json!(2)),(0,"resume_grant_present",json!(true)),(0,"daemon_status",json!("Idle")),(0,"node_stopped",json!(false)),(0,"mutation_performed",json!(true)),(0,"request_sha256",json!("f".repeat(64))),(0,"challenge",json!("f".repeat(64))),(0,"original_enrollment_sha256",json!("f".repeat(64))),(0,"wireguard_public_key",json!("foreign")),(1,"peer_present",json!(true)),(1,"peer_absence_verified",json!(false)),(1,"mutation_performed",json!(true)),(1,"peer_id",json!("foreign")),(1,"ip",json!("10.0.0.1")),(1,"provider_sha256",json!("f".repeat(64)))] {
+   let ticket=vpn_resume_failure_ticket(&c.0,&t,&digest(&q),&e).unwrap();let(mut local,mut provider)=vpn_failure_proofs(&ticket);if side==0{local[key]=value}else{provider[key]=value}
+   assert!(verify_vpn_resume_failed(&c.0,&t,ticket,&local,&provider).is_err());assert_eq!(inspect(&c.0).unwrap(),before);
+  }
+  let mut stale=vpn_resume_failure_ticket(&c.0,&t,&digest(&q),&e).unwrap();let(local,provider)=vpn_failure_proofs(&stale);stale.issued-=std::time::Duration::from_secs(121);assert!(verify_vpn_resume_failed(&c.0,&t,stale,&local,&provider).is_err());
+  assert!(vpn_resume_failure_ticket(&c.0,&t,&"f".repeat(64),&e).is_err());let foreign=json!({"host":"foreign"});assert!(vpn_resume_failure_ticket(&c.0,&foreign,&digest(&q),&e).is_err());
+  let ticket=vpn_resume_failure_ticket(&c.0,&t,&digest(&q),&e).unwrap();let(local,provider)=vpn_failure_proofs(&ticket);let path=directory(&c.0,false).unwrap().unwrap();let mut changed=load(&path).unwrap().remove(0);changed.observed_at_ms=Some(now().unwrap()+1);write(&path,&changed,false).unwrap();
+  assert!(verify_vpn_resume_failed(&c.0,&t,ticket,&local,&provider).is_err());assert_eq!(inspect(&c.0).unwrap()["records"][0]["state"],"uncertain");
  }
  #[test]fn vpn_resume_uncertainty_cannot_be_blindly_replayed(){
   let c=scratch();let t=json!({"kind":"remote","host":"same.example","port":22,"root":"/opt/synergy"});
@@ -814,17 +1209,39 @@ pub(crate) fn reconcile_guest_stopped(base:&Path,target:&Value,resume:&str,stop:
  use super::*;
  struct Cleanup(PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
  fn scratch()->Cleanup{let p=std::env::temp_dir().canonicalize().unwrap().join(format!("nn-continuation-{}-{}",std::process::id(),now().unwrap()));fs::create_dir(&p).unwrap();Cleanup(p)}
+ #[test]fn continuation_reconciliation_historical_stop_is_bounded_and_cas_protected(){
+  let c=scratch();let target=json!({"host":"pinned","root":"/opt/synergy"});let request=json!({"version":1,"operation":"stop","parameters":{}});let key=digest(&request);
+  Dispatch::begin(&c.0,&target,"stop",&request).unwrap().finish(&Ok(json!({"version":1,"ok":true}))).unwrap();
+  let path=directory(&c.0,false).unwrap().unwrap();let mut r=load(&path).unwrap().remove(0);let issued=now().unwrap()-1000;
+  r.recorded_at_ms=issued-1000;r.observed_at_ms=Some(issued-500);write(&path,&r,false).unwrap();
+  assert!(undispatched_continuation_snapshot(&c.0,&target,&key,None).is_err());
+  let snap=undispatched_continuation_snapshot(&c.0,&target,&key,Some(issued)).unwrap();
+  assert_eq!(with_undispatched_continuation(&c.0,&target,&key,Some(issued),&snap,||Ok(7)).unwrap(),7);
+  for kind in 0..9{let mut wrong=r.clone();match kind{
+   0=>wrong.recorded_at_ms=issued,1=>wrong.observed_at_ms=Some(issued),2=>wrong.observed_at_ms=None,
+   3=>wrong.observed_at_ms=Some(wrong.recorded_at_ms-1),4=>wrong.operation="start".into(),
+   5=>wrong.response_ok=Some(false),6=>{wrong.state="uncertain".into();wrong.response_ok=None},
+   7=>{wrong.state="dispatch_intent".into();wrong.response_ok=None},_=>wrong.recorded_at_ms=0}
+   assert!(require_undispatched(&[wrong],&r.target_digest,&key,Some(issued)).is_err(),"kind {kind}");
+  }
+  assert!(require_undispatched(&[r.clone()],&r.target_digest,&key,Some(now().unwrap()+1000)).is_err());
+  assert!(require_undispatched(&[r.clone()],&r.target_digest,&"f".repeat(64),Some(issued)).is_err());
+  let mut changed=r.clone();changed.observed_at_ms=Some(issued-1);write(&path,&changed,false).unwrap();
+  assert!(with_undispatched_continuation(&c.0,&target,&key,Some(issued),&snap,|| ->Result<(),String>{panic!("changed snapshot must not retire")}).is_err());
+  let mut uncertain=r.clone();uncertain.request_digest="f".repeat(64);uncertain.state="uncertain".into();uncertain.response_ok=None;
+  assert!(require_undispatched(&[r.clone(),uncertain],&r.target_digest,&key,Some(issued)).is_err());
+ }
  #[test]fn continuation_reconciliation_cas_refuses_dispatch_uncertainty_and_changed_snapshot(){
   let c=scratch();let target=json!({"host":"pinned","root":"/opt/synergy"});let request=json!({"version":1,"operation":"genesis_stage","parameters":{}});let key=digest(&request);
-  let snapshot=undispatched_continuation_snapshot(&c.0,&target,&key).unwrap();
-  assert_eq!(with_undispatched_continuation(&c.0,&target,&key,&snapshot,||Ok(17)).unwrap(),17);
-  assert!(with_undispatched_continuation(&c.0,&json!({"host":"foreign"}),&key,&snapshot,||Ok(())).is_err());
+  let snapshot=undispatched_continuation_snapshot(&c.0,&target,&key,None).unwrap();
+  assert_eq!(with_undispatched_continuation(&c.0,&target,&key,None,&snapshot,||Ok(17)).unwrap(),17);
+  assert!(with_undispatched_continuation(&c.0,&json!({"host":"foreign"}),&key,None,&snapshot,||Ok(())).is_err());
   Dispatch::begin(&c.0,&target,"genesis_stage",&request).unwrap().finish(&Err("ambiguous".into())).unwrap();
-  assert!(undispatched_continuation_snapshot(&c.0,&target,&key).is_err());
-  assert!(with_undispatched_continuation(&c.0,&target,&key,&snapshot,|| -> Result<(),String>{panic!("must not retire")}).is_err());
+  assert!(undispatched_continuation_snapshot(&c.0,&target,&key,None).is_err());
+  assert!(with_undispatched_continuation(&c.0,&target,&key,None,&snapshot,|| -> Result<(),String>{panic!("must not retire")}).is_err());
   let directory=directory(&c.0,false).unwrap().unwrap();let mut record=load(&directory).unwrap().remove(0);record.state="response_received".into();record.response_ok=Some(true);record.observed_at_ms=Some(record.recorded_at_ms);write(&directory,&record,false).unwrap();
-  assert!(undispatched_continuation_snapshot(&c.0,&target,&key).is_err());
-  assert!(with_undispatched_continuation(&c.0,&target,&"f".repeat(64),&snapshot,||Ok(())).is_err());
+  assert!(undispatched_continuation_snapshot(&c.0,&target,&key,None).is_err());
+  assert!(with_undispatched_continuation(&c.0,&target,&"f".repeat(64),None,&snapshot,||Ok(())).is_err());
  }
 }
 

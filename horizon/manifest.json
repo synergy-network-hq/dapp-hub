@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "horizon",
   "name": "Horizon",
-  "desc": "Inspect exported AI runs, replay records and assurance receipts",
+  "desc": "Review saved AI runs and check their records.",
   "audience": "Users / Developers",
   "status": "available",
   "publisher": "Synergy Network",

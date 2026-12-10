@@ -1,5 +1,6 @@
 import {useState} from 'react';
 import {useForgeWorkspace} from './hooks/useForgeWorkspace';
+import forgeIdeMark from '../assets/forge-ide.png';
 import './forge.css';
 function retainWorkspacePath(path){try{localStorage.setItem('forge-v3-last-route',path);}catch{}}
 export function ForgeApp(){
@@ -9,7 +10,7 @@ export function ForgeApp(){
  const project=workspace.project,active=workspace.activeFile;
  async function exportArchive(){setArchiveBusy(true);setArchiveNotice('');try{await workspace.exportProject();setArchiveNotice('Archive download requested; verify the saved file.');}finally{setArchiveBusy(false);}}
 
- return <main className="forge-integration"><header><div><span className="forge-eyebrow">Synergy developer workspace</span><h1>Forge IDE</h1><p>Real SynQ compiler · Local projects · Chain 1266 target</p></div><span role="status">Compiler: {workspace.compilerStatus}</span></header>
+ return <main className="forge-integration"><header><div className="forge-ide-brand"><img src={forgeIdeMark} alt="" width="60" height="60"/><div><h1>Forge IDE</h1><p>SynQ compiler · Local projects</p></div></div><span role="status">Compiler: {workspace.compilerStatus}</span></header>
  <div className="forge-actions"><form onSubmit={e=>{e.preventDefault();run(()=>workspace.newProject(name));}}><label>Project name<input required maxLength={100} value={name} onChange={e=>setName(e.target.value)}/></label><button disabled={!workspace.hydrated||!!workspace.busyTask}>Create project</button></form><button disabled={!workspace.hydrated||!!workspace.busyTask} onClick={()=>run(workspace.openTemplate)}>Open Counter starter</button><label>Open saved project<select disabled={!!workspace.busyTask} value={project?.id||''} onChange={e=>{if(e.target.value)run(()=>workspace.openRecent(e.target.value));}}><option value="">Choose project</option>{workspace.recentProjects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label></div>
  <section className="forge-panel"><h2>Move a project</h2><p>ZIP imports reuse Forge’s file filters and open in restricted mode. Review files before trusting a workspace. Save changed buffers before importing. ZIP downloads include current buffers and may contain private source; review before sharing.</p><label>Import project ZIP<input type="file" accept=".zip,application/zip" disabled={!workspace.hydrated||archiveBusy||!!workspace.busyTask||workspace.dirtyCount>0} onChange={async e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;setArchiveBusy(true);await run(()=>workspace.importArchive(file));setArchiveBusy(false);}}/></label><button disabled={!project||archiveBusy||!!workspace.busyTask} onClick={()=>run(exportArchive)}>{archiveBusy?'Processing archive…':'Export project ZIP'}</button>{archiveNotice&&<p role="status">{archiveNotice}</p>}</section>
  {error&&<p role="alert">{error}</p>}{workspace.notice&&<p role="status">{workspace.notice}</p>}

@@ -31,8 +31,8 @@ fn config(directory:&Path,runtime_provider:Option<&str>)->Result<Config,String>{
  let policy:Value=serde_json::from_str(&raw).map_err(|_|"Invalid provider approval")?;
  let profile=policy["profile"].as_str().ok_or("Exact VPN provider profile required")?;
  let pin=if let Some(expected)=runtime_provider {
-  if profile!=crate::gateway_vpn::PROFILE||hash(raw.as_bytes())!=expected {
-   return Err("The selected provider differs from the installed gateway-only VPN approval".into());
+  if !matches!(profile,crate::gateway_vpn::PROFILE|crate::gateway_vpn::SENTRY_PROFILE)||hash(raw.as_bytes())!=expected {
+   return Err("The selected provider differs from the installed VPN approval".into());
   }
   expected
  }else{
@@ -49,6 +49,29 @@ async fn installed_gateway_pins(base: &Path, target: &Target, control: &Path, in
  crate::gateway_vpn::installed_pins(initial, &reply)
 }
 
+async fn installed_sentry_pins(base: &Path, target: &Target, control: &Path, initial: &Value,
+    policy: &Value) -> Result<(String, String), String>
+{
+ crate::operator_authorization::require_sentry_initial(initial)?;
+ let context=json!({"network_id":initial["network_id"], "chain_id":initial["chain_id"],
+  "formation_sha256":initial["artifacts"]["formation-context.json"]});
+ let tcp=crate::gateway_vpn::selection(policy,initial,&context)?.ok_or("Exact Sentry private upstream required.")?;
+ let reply=lifecycle::execute(base,target.clone(),Request{version:1,operation:"sentry_vpn_preflight".into(),
+  parameters:json!({"required_gateway_tcp":tcp})},control).await?;
+ let result=&reply["result"];
+ if reply["version"]!=1 || reply["ok"]!=true || result["schema"]!="nodenetwork-sentry-vpn-preflight-v1"
+  || result["ready"]!=true || result["mutation_performed"]!=false || result["network_id"]!=initial["network_id"]
+  || result["chain_id"].as_str()!=initial["chain_id"].as_u64().map(|chain|chain.to_string()).as_deref()
+  || result["genesis_sha256"]!=initial["genesis_pins"]["genesis.json"] || result["required_gateway_tcp"]!=tcp
+  || !crate::gateway_admission::pin(&result["vpn_provider_sha256"])
+  || !crate::gateway_admission::pin(&result["vpn_credential_locator_sha256"])
+ {
+  return Err("The installed Sentry has no verified provider authorization for this target.".into());
+ }
+ Ok((result["vpn_provider_sha256"].as_str().unwrap().into(),
+     result["vpn_credential_locator_sha256"].as_str().unwrap().into()))
+}
+
 pub(super) struct PreparedEnrollment {
  config: Config,
  initial_sha256: String,
@@ -56,10 +79,25 @@ pub(super) struct PreparedEnrollment {
  pub review: String,
 }
 
-pub(super) async fn prepare(base: &Path, target: &Target, control: &Path, directory: &Path, credential: &Path) -> Result<PreparedEnrollment, String> {
+fn require_vpn_operation(doc: &Value, operation: &str) -> Result<(), String> {
+ if crate::operator_authorization::require_gateway_initial(doc).is_ok()
+  && !matches!(operation,"revoke"|"retire"|"cancel_unused") {
+  return Err("RPC gateways cannot join the validator VPN. Only legacy enrollment retirement is available.".into());
+ }
+ Ok(())
+}
+
+pub(super) async fn prepare(base: &Path, target: &Target, control: &Path, directory: &Path, credential: &Path, operation: &str) -> Result<PreparedEnrollment, String> {
  let (original, doc, profile_bound) = lifecycle::approved_initial(base, target)?;
+ require_vpn_operation(&doc,operation)?;
  let initial_sha256 = hash(original.as_bytes());
- let (provider, locator) = if profile_bound {
+ let sentry=crate::operator_authorization::require_sentry_initial(&doc).is_ok();
+ let (provider, locator) = if sentry {
+  let provider=read(&directory.join("provider.json"),16384,false)?;
+  let policy=serde_json::from_slice(&provider).map_err(|_|"Invalid Sentry provider approval")?;
+  let (provider,locator)=installed_sentry_pins(base,target,control,&doc,&policy).await?;
+  (Some(provider),Some(locator))
+ }else if profile_bound {
   let (provider, locator) = installed_gateway_pins(base, target, control, &doc).await?;
   (Some(provider), Some(locator))
  } else {
@@ -95,7 +133,7 @@ fn binding(target:&Target,status:&Value,doc:&Value,initial_sha256:&str)->Result<
  if !selected["release_id"].is_string()||!selected["network_id"].is_string()||!selected["chain_id"].is_u64(){return Err("Target selected network is unavailable".into())}
  Ok(json!({"target_sha256":hash(target_identity.to_string().as_bytes()),"manifest_sha256":origin["manifest_sha256"],"formation_sha256":status["formation_sha256"],"network_id":origin["network_id"],"chain_id":origin["chain_id"]}))
 }
-fn cleanup_action(operation:&str)->Result<Option<&str>,String>{match operation{"revoke"|"retire"=>Ok(Some(operation)),"cancel_unused"=>Ok(Some("revoke")),"prepare"|"reconcile"=>Ok(None),_=>Err("Unsupported native provider action".into())}}
+fn cleanup_action(operation:&str)->Result<Option<&str>,String>{match operation{"renew_prepare"|"renew_retry_prepare"|"renew_unused_inspect"|"renew_reconcile"|"renew_commit"=>Ok(Some("inspect")),"renew_revoke"|"renew_unused_cancel"=>Ok(Some("revoke")),"revoke"|"retire"|"inspect"=>Ok(Some(operation)),"cancel_unused"=>Ok(Some("revoke")),"prepare"|"reconcile"=>Ok(None),_=>Err("Unsupported native provider action".into())}}
 const PROVIDER_RUNNER: &str = r#"
 import base64,sys
 try:
@@ -103,14 +141,51 @@ try:
     ca=base64.b64decode(wire['ca'],validate=True)
     policy=provider_policy(wire['policy'].encode(),wire['pin'],ca,int(time.time()),cleanup_action=wire['cleanup_action'])
     client=HttpsProvider(policy,ca,wire['token'])
-    flow=Authorization(wire['directory'],policy,client.request,cleanup_action=wire['cleanup_action'])
+    def exchange(method,path,body=None):
+        require(wire['operation']!='inspect' or method=='GET' and body is None,'Observation is GET-only')
+        return client.request(method,path,body)
+    if wire['operation'] in ('renew_unused_inspect','renew_unused_cancel'):
+        operation=inspect_renewal_unused if wire['operation']=='renew_unused_inspect' else cancel_renewal_unused
+        result=operation(wire['directory'],policy,client.request,wire['binding'],wire['local'])
+        sys.stdout.buffer.write(encode(result)+b'\n');sys.exit(0)
+    if wire['operation']=='renew_retry_prepare':
+        public,secret=retry_renewal_prepare(wire['directory'],policy,client.request,wire['binding'],wire['local']['preflight'],wire['local']['hostproof'])
+        sys.stdout.buffer.write(encode(public)+b'\n'+secret.encode());sys.exit(0)
+    if wire['operation']=='renew_prepare':
+        flow=Reauthorization(wire['directory'],policy,client.request,wire['local'])
+        public,secret=flow.prepare()
+        sys.stdout.buffer.write(encode(public)+b'\n'+secret.encode());sys.exit(0)
+    if wire['operation'] in ('renew_reconcile','renew_commit','renew_revoke'):
+        meta=_read_state(Path(wire['directory']),'renewal.json');scope=meta['reauthorization_sha256']
+        require(pin(scope) and wire['local'].get('reauthorization_sha256')==scope
+                and wire['local'].get('schema')=='nodenetwork-vpn-reauthorization-status-v1'
+                and wire['local'].get('identity_preserved') is True and wire['local'].get('validator_started') is False
+                and wire['local'].get('connected') is True,'Exact connected native same-key reauthorization required')
+        child=renewal_child(wire['directory'],scope)
+        flow=Authorization(child,policy,client.request,renewal_expires_at=int(time.time())+240) if wire['operation']!='renew_revoke' else Authorization(child,policy,client.request,cleanup_action='revoke')
+        require(flow._read('intent.json')['binding']==wire['binding'],'Original reauthorization scope differs')
+        if wire['operation']=='renew_reconcile':result=flow.reconcile(wire['local']['enrollment'])
+        elif wire['operation']=='renew_revoke':result=flow.revoke_setup_key()
+        else:
+            require(wire['local'].get('binding_complete') is True,'Actual native public binding must complete first')
+            bound=flow._read('bound.json')
+            require(bound['wireguard_public_key']==wire['local']['enrollment']['wireguard_public_key']
+                    and bound['ip']==str(ipaddress.ip_interface(wire['local']['enrollment']['overlay_address']).ip),'Final native/provider binding differs')
+            pointer={'schema':'nodenetwork-vpn-current-authorization-v1','reauthorization_sha256':scope,'binding':wire['binding']}
+            dest=Path(wire['directory'])/'current-authorization.json'
+            if dest.exists():require(_read_state(Path(wire['directory']),'current-authorization.json')==pointer,'Current authorization differs')
+            else:_write_state(Path(wire['directory']),'current-authorization.json',pointer)
+            result={'current_authorization_verified':True}
+        sys.stdout.buffer.write(encode(result)+b'\n');sys.exit(0)
+    flow=Authorization(wire['directory'],policy,exchange,cleanup_action=wire['cleanup_action'])
     if wire['operation']=='prepare':
         public,secret=flow.prepare(wire['binding'])
         sys.stdout.buffer.write(encode(public)+b'\n'+secret.encode())
     else:
         intent=flow._read('intent.json')
         require(intent['binding']==wire['binding'],'Original target/release/network differs')
-        if wire['operation']=='reconcile': result=flow.reconcile(wire['local'])
+        if wire['operation']=='inspect': result=flow.observe_bound_peer(wire['local'])
+        elif wire['operation']=='reconcile': result=flow.reconcile(wire['local'])
         elif wire['operation']=='revoke': result=flow.revoke_setup_key()
         elif wire['operation']=='retire': result=flow.retire_bound_peer(wire['local'])
         elif wire['operation']=='cancel_unused': result=flow.cancel_unused(wire['local'])
@@ -126,7 +201,7 @@ async fn provider(config:&Config,credential:&[u8],directory:&Path,operation:&str
  if token.is_empty()||token.len()>4096||!token.bytes().all(|c|(33..=126).contains(&c)){return Err("Private provider credential is invalid".into())}
  #[derive(serde::Serialize)]struct PrivateWire<'a>{policy:&'a str,pin:&'a str,ca:String,token:&'a str,directory:&'a Path,operation:&'a str,cleanup_action:Option<&'a str>,binding:&'a Value,local:&'a Value}
  let wire=Zeroizing::new(serde_json::to_vec(&PrivateWire{policy:&config.raw,pin:&config.pin,ca:STANDARD.encode(config.ca.as_slice()),token,directory,operation,cleanup_action:cleanup_action(operation)?,binding,local}).map_err(|_|"Cannot encode private provider exchange")?);
- let script=format!("{PROVIDER}\n{PROVIDER_RUNNER}");
+ let script=format!("{PROVIDER}\n{}\n{PROVIDER_RUNNER}",include_str!("vpn_renewal_recovery.py"));
  let mut c=tokio::process::Command::new("/usr/bin/python3");c.args(["-I","-B","-c",&script]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
  let mut child=c.spawn().map_err(|_|"Native provider transport is unavailable")?;
  let mut input=child.stdin.take().ok_or("Provider input unavailable")?;let mut output=child.stdout.take().ok_or("Provider response unavailable")?.take(32769);
@@ -239,6 +314,8 @@ fn terminal_directory(directory:&Path,expected:&Value,depth:usize)->Result<(),St
  if depth>64{return Err("Provider attempt history exceeds its bound".into())}
  if !directory.exists()&&!directory.is_symlink(){return Ok(())}
  for path in directory.ancestors(){if !path.symlink_metadata().is_ok_and(|m|m.is_dir()){return Err("Unsafe original provider state ancestry".into())}}
+ let active=current_authorization_directory(directory.to_path_buf(),expected)?;
+ if active!=directory{return terminal_directory(&active,expected,depth+1)}
  let load=|name:&str|provider_record(directory,name);
  let intent=load("intent.json")?;
  if directory.join("cancelled-unused.json").exists(){
@@ -487,14 +564,18 @@ async fn legacy_provider_exchange(config:&Config,credential:&[u8],scope:&Value,r
 
 pub(super) async fn execute(base:&Path,target:Target,control:&Path,prepared:PreparedEnrollment,credential_path:&Path,operation:&str)->Result<Value,String>{
  let _serial=SERIAL.lock().await;
- if !matches!(operation,"enroll"|"reconcile"|"revoke"|"retire"|"cancel_unused"){return Err("Unsupported native VPN workflow".into())}
+ if !matches!(operation,"enroll"|"reconcile"|"revoke"|"retire"|"cancel_unused"|"inspect"|"renew"|"renew_status"|"renew_inspect"|"renew_cancel_unused"){return Err("Unsupported native VPN workflow".into())}
  let PreparedEnrollment {config, initial_sha256, locator_pin, ..} = prepared;
  let (original,doc,profile_bound)=lifecycle::approved_initial(base,&target)?;
- if hash(original.as_bytes()) != initial_sha256 || profile_bound != locator_pin.is_some() {
+ require_vpn_operation(&doc,operation)?;
+ let sentry=crate::operator_authorization::require_sentry_initial(&doc).is_ok();
+ if hash(original.as_bytes()) != initial_sha256 || (profile_bound||sentry) != locator_pin.is_some() {
   return Err("The approved VPN target changed during review; no credential was read".into());
  }
  if let Some(locator) = locator_pin.as_deref() {
-  let (provider, installed_locator) = installed_gateway_pins(base, &target, control, &doc).await?;
+  let (provider, installed_locator) = if sentry {
+   installed_sentry_pins(base,&target,control,&doc,&config.policy).await?
+  }else{installed_gateway_pins(base,&target,control,&doc).await?};
   if provider != config.pin || locator != installed_locator {
    return Err("The installed gateway VPN approval changed during review; no credential was read".into());
   }
@@ -503,14 +584,14 @@ pub(super) async fn execute(base:&Path,target:Target,control:&Path,prepared:Prep
  if status["ok"]!=true{return Err("VPN target authorization is unavailable".into())}
  let mut context=binding(&target,&status["result"],&doc,&hash(original.as_bytes()))?;
  let gateway_tcp=crate::gateway_vpn::selection(&config.policy,&doc,&context)?;
- if let Some(tcp)=&gateway_tcp{
+ if let Some(tcp)=gateway_tcp.as_ref().filter(|_|!sentry){
   let selected=lifecycle::execute(base,target.clone(),Request{version:1,operation:"gateway_target_status".into(),parameters:json!({})},control).await?;
   if selected["ok"]!=true{return Err("Gateway VPN requires verified commissioned gateway custody before provider access".into())}
   let selected=crate::gateway_target::review(&selected["result"],false)?;
   let preflight=lifecycle::execute(base,target.clone(),Request{version:1,operation:"gateway_vpn_preflight".into(),parameters:json!({"required_gateway_tcp":tcp})},control).await?;
   crate::gateway_vpn::preflight(&preflight,&selected,tcp,&doc["genesis_pins"]["genesis.json"])?;
  }
- let credential=crate::vpn_credential::load(read(credential_path,16384,true)?,&config.pin,matches!(config.policy["profile"].as_str(),Some("nodenetwork-controlled-canary-v1"|crate::gateway_vpn::PROFILE)),locator_pin.as_deref(),control).await?;
+ let credential=crate::vpn_credential::load(read(credential_path,16384,true)?,&config.pin,matches!(config.policy["profile"].as_str(),Some("nodenetwork-controlled-canary-v1"|crate::gateway_vpn::PROFILE|crate::gateway_vpn::SENTRY_PROFILE)),locator_pin.as_deref(),control).await?;
  let app=base.join("nodenetwork-vpn-v1");if !app.exists(){#[cfg(unix)]{use std::os::unix::fs::DirBuilderExt;std::fs::DirBuilder::new().mode(0o700).create(&app).map_err(|_|"Cannot protect native VPN state")?;}}
  let mut directory=state_directory(base,&target)?;
  if gateway_tcp.is_some(){directory=gateway_provider_attempt_directory(directory,&context,operation=="cancel_unused")?;}
@@ -527,6 +608,44 @@ pub(super) async fn execute(base:&Path,target:Target,control:&Path,prepared:Prep
    context["attempt_sha256"]=json!(pin);
    if unused["scope_sha256"]!=pin{directory=directory.join(format!("retry-{pin}"));}
   }
+ }
+ let previous_directory=directory.clone();
+ directory=current_authorization_directory(directory,&context)?;
+ if operation=="renew_status"&&directory!=previous_directory&&result["result"]["connected"]==true&&result["result"]["server_bound"]==true{
+  let meta=provider_record(&previous_directory,"renewal.json")?;let scope=&meta["reauthorization_sha256"];
+  let observed=lifecycle::execute(base,target.clone(),Request{version:1,operation:"vpn_reauthorize_status".into(),parameters:json!({"reauthorization_sha256":scope})},control).await?;
+  let observed=renew_status(&observed,scope,&meta["preflight"]["wireguard_public_key"])?;
+  if observed["routing_complete"]!=true{return Err("Same-key VPN routing update must finish before claiming restoration complete".into())}
+  provider(&config,&credential,&directory,"reconcile",&context,&result["result"]["enrollment"]).await?;
+  provider(&config,&credential,&directory,"revoke",&context,&Value::Null).await?;
+  result["result"]["enrollment"]=Value::Null;result["result"]["reauthorization_complete"]=json!(true);return Ok(result)
+ }
+ if matches!(operation,"renew"|"renew_status"|"renew_inspect"|"renew_cancel_unused"){
+  crate::operator_authorization::require_gateway_initial(&doc).err().ok_or("Only persistent validator VPNs support this authorization refresh")?;
+  return renew_existing(base,&target,control,&config,&credential,&directory,&context,operation).await
+ }
+ if operation=="inspect"{
+  if result["result"]["enrollment_recorded"]!=true||result["result"]["server_bound"]!=true{return Err("Historical observation requires the original native enrollment and binding".into())}
+  let(mut public,secret)=provider(&config,&credential,&directory,"inspect",&context,&result["result"]["enrollment"]).await?;
+  if !secret.is_empty()||public["schema"]!="nodenetwork-vpn-bound-peer-observation-v1"||public["binding"]!=context||public["mutation_performed"]!=false{return Err("Invalid read-only original provider observation".into())}
+  if public["peer_absence_verified"]==true{
+   let resume=Request{version:1,operation:"vpn_resume".into(),parameters:json!({})};
+   let journal=crate::request_journal::inspect(base)?;let scope=crate::request_journal::scoped_digest(base,&target.journal_identity())?;
+   let pending=journal["records"].as_array().is_some_and(|rows|rows.iter().any(|r|r["target_digest"]==scope&&r["operation"]=="vpn_resume"&&r["request_digest"]==resume.approval_id()&&r["state"]=="uncertain"));
+   if pending{
+    let expected=json!({"binding":context,"provider_sha256":public["provider_sha256"],"account_id":public["account_id"],"peer_id":public["peer_id"],"name":public["name"],"ip":public["ip"],"original_enrollment_sha256":result["result"]["enrollment_sha256"],"original_server_binding_sha256":result["result"]["server_binding_sha256"],"wireguard_public_key":result["result"]["enrollment"]["wireguard_public_key"]});
+    let ticket=crate::request_journal::vpn_resume_failure_ticket(base,&target.journal_identity(),&resume.approval_id(),&expected)?;
+    let(operator,review,pin,adoption)=lifecycle::update_context(base,&target,control).await?;
+    let original=Request{version:1,operation:"upgrade".into(),parameters:json!({"release_id":adoption["selection"]["release_id"],"manifest_sha256":adoption["selection"]["manifest_sha256"]})};
+    let verifier=crate::node_bootstrap::retained_upgrade_manifest(Path::new("/Volumes/PortableSSD/02-Synergy-Network/Node-Architecture/Linux/synergy"))?;
+    if verifier["verifier_sha256"]!=original.parameters["manifest_sha256"]{return Err("Original upgrade verifier changed; no VPN journal outcome recorded".into())}
+    let wire=json!({"context":review,"adoption":adoption,"request":original.canonical(),"challenge":ticket.challenge(),"manifest_json":verifier["verifier_manifest_json"],"complete":false,"vpn_resume_failure":true});
+    let proof=crate::node_bootstrap::observe_upgrade(&target,&operator,control,pin.as_deref(),wire).await?;
+    crate::request_journal::verify_vpn_resume_failed(base,&target.journal_identity(),ticket,&proof,&public)?;
+    public["original_resume_reconciled"]=json!(true);
+   }
+  }
+  return Ok(json!({"version":1,"ok":true,"result":public}))
  }
  if operation=="cancel_unused"{
   let undispatched = gateway_tcp.is_some() && gateway_vpn_was_not_dispatched(&unused,&result["result"]);
@@ -597,6 +716,123 @@ pub(super) async fn execute(base:&Path,target:Target,control:&Path,prepared:Prep
  provider(&config,&credential,&directory,"revoke",&context,&Value::Null).await?;
  if let Some(object)=result.get_mut("result").and_then(Value::as_object_mut){object.remove("enrollment");}
  Ok(result)
+}
+fn current_authorization_directory(mut directory:std::path::PathBuf,context:&Value)->Result<std::path::PathBuf,String>{
+ for _ in 0..4{
+  if !directory.join("current-authorization.json").exists(){return Ok(directory)}
+  let v=provider_record(&directory,"current-authorization.json")?;
+  let scope=v["reauthorization_sha256"].as_str().filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))).ok_or("Invalid current VPN authorization commitment")?;
+  if v["schema"]!="nodenetwork-vpn-current-authorization-v1"||v["binding"]!=*context||v.as_object().is_none_or(|m|m.len()!=3){return Err("Current VPN authorization differs from original installation".into())}
+  let meta=provider_record(&directory,"renewal.json")?;let original=provider_record(&directory,"bound.json")?;
+  let child=renewal_flow_directory(&directory,&meta["reauthorization_sha256"])?;let renewed=provider_record(&child,"bound.json")?;
+  if meta["schema"]!="nodenetwork-vpn-reauthorization-intent-v1"||meta["reauthorization_sha256"]!=scope||meta["preflight"]["binding"]!=*context||meta["provider_observation"]["peer_absence_verified"]!=true||meta["provider_observation"]["peer_present"]!=false||meta["preflight"]["wireguard_public_key"]!=original["wireguard_public_key"]||renewed["wireguard_public_key"]!=original["wireguard_public_key"]||renewed["binding"]!=*context{return Err("Current VPN authorization lacks exact original-key continuity".into())}
+  directory=child;
+ }
+ Err("VPN authorization history exceeds bounded active recovery chain".into())
+}
+fn renew_status(reply:&Value,scope:&Value,old_public:&Value)->Result<Value,String>{
+ let r=&reply["result"];
+ if reply["version"]!=1||reply["ok"]!=true||r["schema"]!="nodenetwork-vpn-reauthorization-status-v1"||r["reauthorization_sha256"]!=*scope||r["connected"]!=true||r["identity_preserved"]!=true||r["validator_started"]!=false||r["enrollment"]["native_enrollment_verified"]!=true||r["enrollment"]["wireguard_public_key"]!=*old_public||!r["binding_complete"].is_boolean(){return Err("Original same-key VPN reauthorization needs exact status reconciliation; never issue another key".into())}
+ Ok(r.clone())
+}
+fn renewal_flow_directory(directory:&Path,scope:&Value)->Result<std::path::PathBuf,String>{
+ let scope=scope.as_str().filter(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))).ok_or("Exact renewal scope unavailable")?;
+ let original=directory.join(format!("renewal-{scope}"));let marker=original.join("renewal-retry.json");
+ if !marker.exists()&&!marker.is_symlink(){return Ok(original)}
+ let proof=provider_record(&original,"cancelled-unused.json")?;let pending=provider_record(&original,"cancel-unused-intent.json")?;let reserved=provider_record(&original,"renewal-retry.json")?;
+ let fields=["format","binding","provider_sha256","account_id","reauthorization_sha256","request_sha256","original_enrollment_sha256","original_server_binding_sha256","wireguard_public_key","setup_key_id","name","intent_sha256","unused_verified","setup_key_absent","peer_absence_verified"];
+ let meta=provider_record(directory,"renewal.json")?;let intent=provider_record(&original,"intent.json")?;let issued=provider_record(&original,"issued.json")?;
+ let request=Request{version:1,operation:"vpn_reauthorize".into(),parameters:json!({"reauthorization_sha256":scope})};request.validate()?;
+ if proof.as_object().is_none_or(|v|v.len()!=fields.len()||fields.iter().any(|f|!v.contains_key(*f)))
+  ||proof["binding"]!=meta["preflight"]["binding"]||proof["binding"]!=intent["binding"]||proof["binding"]!=issued["binding"]
+  ||proof["provider_sha256"]!=intent["provider_sha256"]||proof["account_id"]!=intent["account_id"]||proof["intent_sha256"]!=hash(intent.to_string().as_bytes())
+  ||proof["request_sha256"]!=request.approval_id()||meta["reauthorization_sha256"]!=scope||proof["setup_key_id"]!=issued["setup_key_id"]||proof["name"]!=intent["name"]||proof["name"]!=issued["name"]
+  ||["original_enrollment_sha256","original_server_binding_sha256","wireguard_public_key"].iter().any(|f|proof[*f]!=meta["preflight"][*f]){return Err("Renewal retry proof differs from original native/provider identity".into())}
+ let pin=hash(proof.to_string().as_bytes());let child=format!("retry-{pin}");
+ if proof!=pending||proof["format"]!="nodenetwork-vpn-renewal-unused-cancellation-v1"||proof["reauthorization_sha256"]!=scope
+  ||["unused_verified","setup_key_absent","peer_absence_verified"].iter().any(|k|proof[*k]!=true)
+  ||reserved!=json!({"schema":"nodenetwork-vpn-renewal-retry-v1","reauthorization_sha256":scope,"cancellation_sha256":pin,"binding":proof["binding"],"child":child}){return Err("Original renewal retry reservation differs; never issue another key".into())}
+ Ok(original.join(child))
+}
+fn renewal_host_proof(proof:&Value,context:&Value,config:&Config,meta:&Value,challenge:&str)->Result<(),String>{
+ let fields=["schema","binding","provider_sha256","reauthorization_sha256","request_sha256","original_enrollment_sha256","original_server_binding_sha256","wireguard_public_key","no_record","no_staged_input","no_grant","no_audit","node_stopped","identity_preserved","mutation_performed","observed_at","challenge"];
+ let request=Request{version:1,operation:"vpn_reauthorize".into(),parameters:json!({"reauthorization_sha256":meta["reauthorization_sha256"]})};request.validate()?;
+ let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"Renewal clock unavailable")?.as_secs();
+ if proof.as_object().is_none_or(|v|v.len()!=fields.len()||fields.iter().any(|f|!v.contains_key(*f)))||proof["schema"]!="nodenetwork-vpn-renewal-undispatched-v1"
+  ||proof["challenge"]!=challenge||proof["binding"]!=*context||proof["provider_sha256"]!=config.pin||proof["reauthorization_sha256"]!=meta["reauthorization_sha256"]||proof["request_sha256"]!=request.approval_id()
+  ||["original_enrollment_sha256","original_server_binding_sha256","wireguard_public_key"].iter().any(|f|proof[*f]!=meta["preflight"][*f])
+  ||["no_record","no_staged_input","no_grant","no_audit","node_stopped","identity_preserved"].iter().any(|f|proof[*f]!=true)||proof["mutation_performed"]!=false
+  ||proof["observed_at"].as_u64().is_none_or(|at|at>now||now-at>120){return Err("Exact fresh undispatched same-key renewal is not proven".into())}Ok(())
+}
+fn require_no_renewal_authorization_intent(base:&Path,target:&Target)->Result<(),String>{
+ let directory=base.join("nodenetwork-engineering-v1");
+ if directory.exists()||directory.is_symlink(){
+  for parent in directory.ancestors(){if !parent.symlink_metadata().is_ok_and(|m|m.is_dir()){return Err("Unsafe renewal authorization state ancestry".into())}}
+ }
+ for prefix in ["continuation","vpn-continuation","guest-continuation","readiness-continuation","transport-continuation"]{
+  let path=directory.join(format!("{prefix}-{}.json",hash(target.journal_identity().to_string().as_bytes())));
+  if path.exists()||path.is_symlink(){return Err("Prior native authorization is uncertain; reconcile before unused renewal recovery or issuance".into())}
+ }Ok(())
+}
+async fn observe_unused_renewal(base:&Path,target:&Target,control:&Path,config:&Config,context:&Value,meta:&Value)->Result<Value,String>{
+ require_no_renewal_authorization_intent(base,target)?;
+ crate::request_journal::require_resumable_scope(base,&target.journal_identity())?;
+ let challenge=hash(format!("{}:{:?}",target.journal_identity(),std::time::SystemTime::now()).as_bytes());
+ let(operator,review,pin,adoption)=lifecycle::update_context(base,target,control).await?;
+ let original=Request{version:1,operation:"upgrade".into(),parameters:json!({"release_id":adoption["selection"]["release_id"],"manifest_sha256":adoption["selection"]["manifest_sha256"]})};
+ let verifier=crate::node_bootstrap::retained_upgrade_manifest(Path::new("/Volumes/PortableSSD/02-Synergy-Network/Node-Architecture/Linux/synergy"))?;
+ if verifier["verifier_sha256"]!=original.parameters["manifest_sha256"]{return Err("Renewal verifier differs from completed original upgrade".into())}
+ let wire=json!({"context":review,"adoption":adoption,"request":original.canonical(),"challenge":challenge,"manifest_json":verifier["verifier_manifest_json"],"complete":false,"vpn_renewal_unused":meta["reauthorization_sha256"]});
+ let proof=crate::node_bootstrap::observe_upgrade(target,&operator,control,pin.as_deref(),wire).await?;renewal_host_proof(&proof,context,config,meta,&challenge)?;Ok(proof)
+}
+async fn renew_existing(base:&Path,target:&Target,control:&Path,config:&Config,credential:&[u8],directory:&Path,context:&Value,operation:&str)->Result<Value,String>{
+ if config.policy["profile"]!="nodenetwork-controlled-canary-v1"{return Err("Only persistent validator authorization may refresh".into())}
+ if matches!(operation,"renew_inspect"|"renew_cancel_unused"){
+  let meta=provider_record(directory,"renewal.json")?;let hostproof=observe_unused_renewal(base,target,control,config,context,&meta).await?;
+  let(public,secret)=provider(config,credential,directory,if operation=="renew_inspect"{"renew_unused_inspect"}else{"renew_unused_cancel"},context,&hostproof).await?;
+  if !secret.is_empty(){return Err("Unused renewal observation returned unexpected private material".into())}
+  return Ok(json!({"version":1,"ok":true,"result":public}));
+ }
+ let meta=if operation=="renew"{
+  crate::request_journal::require_resumable_scope(base,&target.journal_identity())?;
+  let challenge=hash(format!("{}:{:?}",target.journal_identity(),std::time::SystemTime::now()).as_bytes());
+  let preflight=lifecycle::execute(base,target.clone(),Request{version:1,operation:"vpn_reauthorize_preflight".into(),parameters:json!({"challenge":challenge})},control).await?;
+  let p=&preflight["result"];
+  if preflight["ok"]!=true||p["schema"]!="nodenetwork-vpn-reauthorization-preflight-v1"||p["challenge"]!=challenge||p["binding"]!=*context||p["provider_sha256"]!=config.pin||p["mutation_performed"]!=false||p["daemon_status"]!="NeedsLogin"||p["node_stopped"]!=true{return Err("Original validator lacks a verified same-key VPN refresh preflight".into())}
+  let(public,secret)=if directory.join("renewal.json").exists()||directory.join("renewal.json").is_symlink(){
+   let meta=provider_record(directory,"renewal.json")?;let hostproof=observe_unused_renewal(base,target,control,config,context,&meta).await?;
+   provider(config,credential,directory,"renew_retry_prepare",context,&json!({"preflight":p,"hostproof":hostproof})).await?
+  }else{provider(config,credential,directory,"renew_prepare",context,p).await?};
+  let scope=&public["reauthorization_sha256"];
+  let data=Zeroizing::new(serde_json::to_vec(&json!({"version":1,"reauthorization_sha256":scope,"setup_key":secret.as_str(),"management_url":config.policy["management_origin"],"hostname":public["name"],"required_peer_ips":config.policy["required_peer_ips"],"original_enrollment_sha256":p["original_enrollment_sha256"],"original_server_binding_sha256":p["original_server_binding_sha256"],"provider_observation":public["provider_observation"]})).map_err(|_|"Cannot encode private same-key VPN input")?);
+  let request=Request{version:1,operation:"vpn_reauthorize".into(),parameters:json!({"reauthorization_sha256":scope})};
+  lifecycle::vpn_grant(base,target,&request,control,crate::operator_authorization::NativeVpnArtifact{name:"vpn-reauthorization.json",bytes:&data,ca:None,provider:None}).await?;
+  let dispatch=crate::request_journal::Dispatch::begin(base,&target.journal_identity(),"vpn_reauthorize",&request.canonical())?;
+  let result=lifecycle::execute(base,target.clone(),request.clone(),control).await.and_then(|r|{renew_status(&r,scope,&p["wireguard_public_key"])?;Ok(r)});
+  dispatch.finish(&result)?;result?;
+  provider_record(directory,"renewal.json")?
+ }else{provider_record(directory,"renewal.json")?};
+ let scope=&meta["reauthorization_sha256"];let old_public=&meta["preflight"]["wireguard_public_key"];
+ let request=Request{version:1,operation:"vpn_reauthorize_status".into(),parameters:json!({"reauthorization_sha256":scope})};
+ let current=renew_status(&lifecycle::execute(base,target.clone(),request,control).await?,scope,old_public)?;
+ let original=Request{version:1,operation:"vpn_reauthorize".into(),parameters:json!({"reauthorization_sha256":scope})};
+ if current["request_sha256"]!=original.approval_id(){return Err("Native same-key authorization status differs from original request".into())}
+ crate::request_journal::reconcile_verified(base,&target.journal_identity(),"vpn_reauthorize",&original.approval_id())?;
+ let after=if current["binding_complete"]==true&&current["routing_complete"]==true{current}else{
+  let(public,_)=provider(config,credential,directory,"renew_reconcile",context,&current).await?;
+  let raw=serde_json::to_vec(&public).map_err(|_|"Cannot encode renewed provider public binding")?;
+  let request=Request{version:1,operation:"vpn_reauthorize_bind".into(),parameters:json!({"reauthorization_sha256":scope})};
+  if current["binding_phase"]=="dispatched"{lifecycle::vpn_grant(base,target,&request,control,crate::operator_authorization::NativeVpnArtifact{name:"vpn-reauthorization-binding.json",bytes:&raw,ca:None,provider:None}).await?;}
+
+  renew_status(&lifecycle::execute(base,target.clone(),request,control).await?,scope,old_public)?
+ };
+ if after["binding_complete"]!=true||after["routing_complete"]!=true{return Err("Public VPN reauthorization binding must reconcile before validator start".into())}
+ provider(config,credential,directory,"renew_commit",context,&after).await?;
+ provider(config,credential,directory,"renew_revoke",context,&after).await?;
+ let mut status=lifecycle::execute(base,target.clone(),Request{version:1,operation:"vpn_status".into(),parameters:json!({})},control).await?;
+ if status["ok"]!=true||status["result"]["server_bound"]!=true||status["result"]["connected"]!=true{return Err("Same-key VPN restoration lacks final native connectivity and binding".into())}
+ status["result"]["enrollment"]=Value::Null;status["result"]["reauthorization_complete"]=json!(true);
+ Ok(status)
 }
 #[cfg(test)]mod tests{
  use super::*;
@@ -767,5 +1003,57 @@ class Authorization:
   assert_eq!(gateway_provider_attempt_directory(undispatched.clone(),&binding,true).unwrap(),retry);
   let mut foreign_binding=binding.clone();foreign_binding["target_sha256"]=json!("f".repeat(64));
   assert!(gateway_provider_attempt_directory(undispatched,&foreign_binding,false).is_err());
+ }
+}
+
+#[cfg(all(test,unix))]mod persistent_authorization_tests{
+ use super::*;
+ #[test]fn same_key_authorization_has_only_closed_public_commitments(){
+  for (operation,field,mutation) in [("vpn_reauthorize_preflight","challenge",false),("vpn_reauthorize_status","reauthorization_sha256",false),("vpn_reauthorize","reauthorization_sha256",true),("vpn_reauthorize_bind","reauthorization_sha256",true)]{
+   let request=Request{version:1,operation:operation.into(),parameters:json!({field:"a".repeat(64)})};
+   assert_eq!(request.validate(),Ok(mutation));
+   for bad in [json!({}),json!({field:"not-a-pin"}),json!({field:"a".repeat(64),"setup_key":"forbidden"}),json!({field:"a".repeat(64),"path":"/foreign"})]{assert!(Request{parameters:bad,..request.clone()}.validate().is_err())}
+  }
+ }
+ #[test]fn current_authorization_preserves_original_key_and_scope(){
+  use std::os::unix::fs::{DirBuilderExt,OpenOptionsExt};use std::io::Write;
+  let root=std::env::temp_dir().join(format!("nn-persistent-vpn-{}-{:?}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+  std::fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+  struct Cleanup(std::path::PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}let _cleanup=Cleanup(root.clone());
+  let scope="a".repeat(64);let context=json!({"target_sha256":"b".repeat(64)});
+  let child=root.join(format!("renewal-{scope}"));std::fs::DirBuilder::new().mode(0o700).create(&child).unwrap();
+  let save=|path:&Path,value:&Value|{let mut f=std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path).unwrap();f.write_all(value.to_string().as_bytes()).unwrap()};
+  save(&root.join("current-authorization.json"),&json!({"schema":"nodenetwork-vpn-current-authorization-v1","reauthorization_sha256":scope,"binding":context}));
+  save(&root.join("bound.json"),&json!({"wireguard_public_key":"original-key"}));
+  save(&root.join("renewal.json"),&json!({"schema":"nodenetwork-vpn-reauthorization-intent-v1","reauthorization_sha256":scope,"preflight":{"binding":context,"wireguard_public_key":"original-key"},"provider_observation":{"peer_absence_verified":true,"peer_present":false}}));
+  save(&child.join("bound.json"),&json!({"wireguard_public_key":"original-key","binding":context}));
+  assert_eq!(current_authorization_directory(root.clone(),&context).unwrap(),child);
+  save(&child.join("bound.json"),&json!({"wireguard_public_key":"foreign-key","binding":context}));
+  assert!(current_authorization_directory(root.clone(),&context).is_err());
+  assert!(current_authorization_directory(root.clone(),&json!({"target_sha256":"c".repeat(64)})).is_err());
+ }
+}
+
+#[cfg(test)]mod renewal_recovery_tests{
+ use super::*;
+ #[test]fn unused_renewal_never_issues_behind_a_local_pending_authorization(){
+  let root=std::env::temp_dir().join(format!("nn-renewal-fence-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+  struct Cleanup(std::path::PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}let _cleanup=Cleanup(root.clone());
+  std::fs::create_dir(&root).unwrap();let(target,_,_,_)=super::tests::fixture();
+  assert!(require_no_renewal_authorization_intent(&root,&target).is_ok());assert!(!root.join("nodenetwork-engineering-v1").exists());
+  let directory=root.join("nodenetwork-engineering-v1");std::fs::create_dir(&directory).unwrap();
+  for prefix in ["continuation","vpn-continuation","guest-continuation","readiness-continuation","transport-continuation"]{
+   let path=directory.join(format!("{prefix}-{}.json",hash(target.journal_identity().to_string().as_bytes())));std::fs::write(&path,b"pending").unwrap();
+   assert!(require_no_renewal_authorization_intent(&root,&target).is_err());assert_eq!(std::fs::read(&path).unwrap(),b"pending");std::fs::remove_file(path).unwrap();
+  }assert!(require_no_renewal_authorization_intent(&root,&target).is_ok());
+ }
+ #[test]fn unused_renewal_host_proof_is_exact_fresh_and_original_identity_bound(){
+  let context=json!({"target_sha256":"a".repeat(64),"manifest_sha256":"b".repeat(64),"formation_sha256":"c".repeat(64),"network_id":"test","chain_id":99999});let config=Config{raw:"{}".into(),ca:Zeroizing::new(Vec::new()),policy:json!({}),pin:"d".repeat(64)};
+  let meta=json!({"reauthorization_sha256":"e".repeat(64),"preflight":{"original_enrollment_sha256":"f".repeat(64),"original_server_binding_sha256":"1".repeat(64),"wireguard_public_key":STANDARD.encode([7u8;32])}});let challenge="2".repeat(64);
+  let request=Request{version:1,operation:"vpn_reauthorize".into(),parameters:json!({"reauthorization_sha256":meta["reauthorization_sha256"]})};let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+  let proof=json!({"schema":"nodenetwork-vpn-renewal-undispatched-v1","binding":context,"provider_sha256":config.pin,"reauthorization_sha256":meta["reauthorization_sha256"],"request_sha256":request.approval_id(),"original_enrollment_sha256":meta["preflight"]["original_enrollment_sha256"],"original_server_binding_sha256":meta["preflight"]["original_server_binding_sha256"],"wireguard_public_key":meta["preflight"]["wireguard_public_key"],"no_record":true,"no_staged_input":true,"no_grant":true,"no_audit":true,"node_stopped":true,"identity_preserved":true,"mutation_performed":false,"observed_at":now,"challenge":challenge});
+  assert!(renewal_host_proof(&proof,&context,&config,&meta,&challenge).is_ok());
+  for field in proof.as_object().unwrap().keys(){let mut bad=proof.clone();bad.as_object_mut().unwrap().remove(field);assert!(renewal_host_proof(&bad,&context,&config,&meta,&challenge).is_err(),"{field}");}
+  for(field,value)in[("no_record",json!(false)),("no_grant",json!(false)),("no_audit",json!(false)),("identity_preserved",json!(false)),("mutation_performed",json!(true)),("challenge",json!("3".repeat(64))),("request_sha256",json!("3".repeat(64))),("wireguard_public_key",json!(STANDARD.encode([8u8;32]))),("provider_sha256",json!("3".repeat(64))),("observed_at",json!(now-121)),("observed_at",json!(now+1)),("extra",json!(true))]{let mut bad=proof.clone();bad[field]=value;assert!(renewal_host_proof(&bad,&context,&config,&meta,&challenge).is_err(),"{field}");}
  }
 }

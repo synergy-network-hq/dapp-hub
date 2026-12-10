@@ -184,22 +184,40 @@ impl Target {
 }
 impl Request {
     pub fn validate(&self) -> Result<bool, String> {
+        if self.operation.starts_with("gateway_") || self.operation.starts_with("sentry_") || self.operation.starts_with("legacy_gateway_") || self.operation.starts_with("legacy_sentry_") { return Err("Internal Gateway/Sentry management is outside user NodeNetwork".into()); }
         if self.version != 1 { return Err("Unsupported controller protocol.".into()); }
-        if self.operation=="r1_identity_preview" { return crate::r1_identity_creation::validate(self); }
+        if matches!(self.operation.as_str(),"r1_identity_preview"|"r1_identity_generate") { return crate::r1_identity_creation::validate(self); }
+        if self.operation=="r1_identity_status" { return crate::r1_identity_creation::validate_status(self); }
+        if matches!(self.operation.as_str(),"r1_identity_prove"|"r1_identity_rebind"){return crate::r1_identity_proof::validate(self);}
+        if crate::r1_identity_proof::observed_operation(&self.operation).is_some(){return crate::r1_identity_proof::validate_observation(self);}
+        if self.operation=="gateway_start_not_applied" {
+            return if crate::gateway_admission::exact(&self.parameters, &[]) { Ok(false) }
+                else { Err("Exact gateway start observation required.".into()) };
+        }
         if self.operation=="gateway_vpn_preflight"{return crate::gateway_vpn::validate(self)}
+        if self.operation.starts_with("validator_admission_"){return crate::validator_admission::validate(self)}
+        if self.operation.starts_with("wallet_release_"){return crate::wallet_release::validate(self)}
+        if self.operation.starts_with("ethereum_activation_")||self.operation.starts_with("membership_retirement_"){return crate::governed_activation::validate(self)}
+        if crate::rpc_deployment::handles(&self.operation) { return crate::rpc_deployment::validate(self); }
         if self.operation.starts_with("gateway_target_")||matches!(self.operation.as_str(),"gateway_install"|"gateway_install_preflight"|"gateway_install_status"){return crate::gateway_target::validate(self)}
         if self.operation.starts_with("gateway_"){return crate::gateway_admission::validate(self)}
         if self.operation.starts_with("treasury_send_"){return crate::treasury_send::validate(self)}
         let p = self.parameters.as_object().ok_or("Controller parameters must be an object.")?;
         let mutation = match self.operation.as_str() {
-            "legacy_gateway_service_status" | "chain1266_relocation_status" | "chain1266_relocation_records_status" | "chain1266_retirement_status" => false,
-            "legacy_gateway_service_stop" | "legacy_gateway_root_retire" | "chain1266_relocate" | "chain1266_relocate_records" | "chain1266_retire" => true,
-            "upgrade_native_preflight"|"operator_auth_status"|"target"|"inventory"|"health"|"install_preflight"|"upgrade_preflight"|"recovery_preflight"|"uninstall_preflight"|"vpn_status"|"vpn_unused_preflight"|"vpn_stop_status"|"vpn_resume_status"|"boot_policy_status"|"vpn_diagnostics"|"diagnostics"|"identity_preflight"|"identity_status"|"formation_preflight"|"formation_status"|"formation_export"|"genesis_binding_preflight"|"genesis_stage_preflight"|"authorization_status"|"network_formation_status"|"network_formation_export"|"network_transport_status"|"network_transport_export"|"guest_status"|"guest_boot_diagnostics"|"guest_preflight"|"guest_resources"|"commissioning_observation"|"treasury_preflight"|"treasury_status"|"treasury_export" => false,
-            "legacy_peer_preflight"|"legacy_peer_key_read"|"legacy_peer_retire"|"legacy_peer_retire_status"|"operator_auth_load"|"install"|"commission"|"register"|"start"|"stop"|"restart"|"upgrade"|"uninstall"|"vpn_enroll"|"vpn_bind"|"vpn_retire"|"vpn_cancel_unused"|"vpn_stop"|"vpn_resume"|"boot_policy"|"identity_generate"|"formation_prepare"|"genesis_bind"|"genesis_stage"|"network_formation_prepare"|"network_formation_sign"|"network_transport_prepare"|"network_transport_sign"|"guest_create"|"guest_stop"|"guest_resume"|"guest_remove"|"treasury_prepare" => true,
+            "legacy_sentry_plan" | "legacy_gateway_service_status" | "chain1266_relocation_status" | "chain1266_relocation_records_status" | "chain1266_retirement_status" => false,
+            "legacy_sentry_stop" | "legacy_sentry_retire" | "legacy_gateway_service_stop" | "legacy_gateway_root_retire" | "chain1266_relocate" | "chain1266_relocate_records" | "chain1266_retire" => true,
+            "upgrade_native_preflight"|"operator_auth_status"|"target"|"inventory"|"health"|"install_preflight"|"upgrade_preflight"|"recovery_preflight"|"uninstall_preflight"|"vpn_reauthorize_preflight"|"vpn_reauthorize_status"|"vpn_status"|"vpn_unused_preflight"|"vpn_stop_status"|"vpn_resume_status"|"boot_policy_status"|"vpn_diagnostics"|"diagnostics"|"identity_preflight"|"identity_status"|"formation_preflight"|"formation_status"|"formation_export"|"genesis_binding_preflight"|"genesis_stage_preflight"|"authorization_status"|"network_formation_status"|"network_formation_export"|"network_transport_status"|"network_transport_export"|"guest_status"|"guest_boot_diagnostics"|"guest_preflight"|"guest_resources"|"commissioning_observation"|"treasury_preflight"|"treasury_status"|"treasury_export" => false,
+            "legacy_peer_preflight"|"legacy_peer_key_read"|"legacy_peer_retire"|"legacy_peer_retire_status"|"operator_auth_load"|"install"|"commission"|"register"|"start"|"stop"|"restart"|"upgrade"|"uninstall"|"vpn_reauthorize"|"vpn_reauthorize_bind"|"vpn_enroll"|"vpn_bind"|"vpn_retire"|"vpn_cancel_unused"|"vpn_stop"|"vpn_resume"|"boot_policy"|"identity_generate"|"formation_prepare"|"genesis_bind"|"genesis_stage"|"network_formation_prepare"|"network_formation_sign"|"network_transport_prepare"|"network_transport_sign"|"guest_create"|"guest_stop"|"guest_resume"|"guest_remove"|"treasury_prepare" => true,
             _ => return Err("Unsupported NodeNetwork controller operation.".into()),
         };
         if matches!(self.operation.as_str(),"vpn_enroll"|"vpn_cancel_unused")&&p.get("attempt_sha256").is_some_and(|v|!v.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))){return Err("Invalid exact native VPN attempt commitment".into())}
+        if matches!(self.operation.as_str(),"vpn_reauthorize"|"vpn_reauthorize_bind"|"vpn_reauthorize_status"|"vpn_reauthorize_preflight"){
+         let key=if self.operation=="vpn_reauthorize_preflight"{"challenge"}else{"reauthorization_sha256"};
+         if !p.get(key).is_some_and(|v|v.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))){return Err("Exact VPN reauthorization commitment required".into())}
+        }
         let expected: &[&str] = match self.operation.as_str() {
+            "vpn_reauthorize_preflight" => &["challenge"],
+            "vpn_reauthorize"|"vpn_reauthorize_bind"|"vpn_reauthorize_status" => &["reauthorization_sha256"],
             "install"|"install_preflight" => &["release_id","manifest_sha256","network_id","chain_id","node_name"],
             "upgrade"|"upgrade_preflight"|"upgrade_native_preflight" => &["release_id","manifest_sha256"],
             "uninstall" => &["confirmation"],
@@ -488,12 +506,32 @@ fn qualified_software_target(reply: &Value, installed: bool, operations: &[(&str
         && result["controllerVersion"] == 1 && result["installed"] == installed
         && result["platform"] == "linux" && result["architecture"] == "x86_64"
         && result["localValidatorSupported"] == true;
-    compatible && result["operations"].as_array().filter(|rows| rows.len() <= 100).is_some_and(|rows| {
+    compatible && result["operations"].as_array().filter(|rows| rows.len() <= 128).is_some_and(|rows| {
         operations.iter().copied().all(|(operation, kind)| {
             let mut matches = rows.iter().filter(|row| row["operation"] == operation);
             matches.next().is_some_and(|row| row["kind"] == kind && row["available"] == true) && matches.next().is_none()
         })
     })
+}
+
+/// The shared platform controller also serves internal operator tooling. Its
+/// internal roles/capabilities must never become user NodeNetwork authority.
+fn user_target_reply(reply:&Value)->Result<Value,&'static str>{
+ const ERROR:&str="Unsupported user-node controller capabilities";
+ if reply["version"]!=1||reply["ok"]!=true||reply["result"]["root"]!=ROOT
+  ||reply["result"]["controllerVersion"]!=1
+  ||matches!(reply["result"]["installed_role"].as_str(),Some("rpc_gateway"|"sentry")){return Err(ERROR)}
+ let rows=reply["result"]["operations"].as_array().filter(|r|r.len()<=160).ok_or(ERROR)?;
+ let mut names=std::collections::BTreeSet::new();let mut user=Vec::new();
+ for row in rows{
+  let name=row["operation"].as_str().filter(|s|!s.is_empty()&&s.len()<=64&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'_')).ok_or(ERROR)?;
+  if !names.insert(name)||!row.as_object().is_some_and(|r|r.len()==4&&["operation","kind","available","blocker"].iter().all(|k|r.contains_key(*k)))
+   ||!matches!(row["kind"].as_str(),Some("read"|"mutation"))||!row["available"].is_boolean()
+   ||!(row["blocker"].is_null()||row["blocker"].as_str().is_some_and(|s|s.len()<=512)){return Err(ERROR)}
+  if !["gateway_","sentry_","legacy_gateway_","legacy_sentry_"].iter().any(|prefix|name.starts_with(prefix)){user.push(row.clone())}
+ }
+ if user.len()>128{return Err(ERROR)}
+ let mut projected=reply.clone();projected["result"]["operations"]=Value::Array(user);Ok(projected)
 }
 
 #[cfg(test)]
@@ -626,10 +664,15 @@ pub(super) fn register_service_reply(reply: &Value) -> Result<Value, &'static st
     let registered = result["registered"].as_array().ok_or(REGISTER_UNCERTAIN)?;
     let owner_units = ["/etc/systemd/system/synergy-node.service", "/etc/systemd/system/synergy-vpn.service",
         "/etc/systemd/system/synergy-canary-rpc-relay.service"];
-    if !matches!(registered.len(), 2 | 3) || registered.iter().zip(owner_units).any(|(unit, expected)| unit != expected) {
+    let sentry = registered == &[json!("/etc/systemd/system/synergy-rpc-sentry.service"),
+        json!("/etc/systemd/system/synergy-vpn.service")];
+    if !sentry && (!matches!(registered.len(), 2 | 3)
+        || registered.iter().zip(owner_units).any(|(unit, expected)| unit != expected)) {
         return Err(REGISTER_UNCERTAIN);
     }
-    let services = &["node", "vpn", "canary-rpc-relay"][..registered.len()];
+    let services: &[&str] = if sentry { &["rpc-sentry", "vpn"] } else {
+        &["node", "vpn", "canary-rpc-relay"][..registered.len()]
+    };
     Ok(json!({"version":1,"ok":true,"result":{"schema":"nodenetwork-service-registration-v1",
         "services":services,"services_started":false,"boot_enabled":false}}))
 }
@@ -692,6 +735,31 @@ fn upgrade_preflight_reply(request: &Request, reply: &Value) -> Result<Value, &'
         return Err("The selected controller returned unsupported or mismatched update preflight evidence.");
     }
     Ok(json!({"version":1,"ok":true,"result":result}))
+}
+
+pub(super) fn preserved_upgrade_record(relay:bool)->Value{
+ if relay{json!({"schema":"synergy-validator-relay-lineage-v1","origin_package_sha256":"34aa1fb1f23bc8df7ed6a389ed356715bafa265df2ff5cc1b96a6baa91528b03","tooling_predecessor_sha256":"d576303a9334ed2ad8b8c81787b1e07adc82d22df312d4574df961c3879bbd03","pid":"4185640","start_ticks":"288185727","image_sha256":"1d733677a22be269f003ac651e868c8898e63a572fc80da0ea899023a5c7f21c","files":{
+ "config/canary-rpc-relay.json":"a4d8b20092ace05c82603839f6803a0c2bd613a3b1396fc84789de10257aca51",
+ "network/rpc-gateway-admission.json":"9f264a7455654a735b4c24fa2298800f4fb685ea7556c4a8521335e88903e638",
+ "network/transport-registry.json":"c70d81fec2f8d843188462ce80e450533a10d552676fd95689a03ded03c2acb7",
+ "keys/apqe/validator.pub.json":"42c4ab55189de1b288a5d4296b8bc97b40b31a36d5d3a7239922048568a4ae7f",
+ "systemd/synergy-canary-rpc-relay.service":"e85709636af8f70b5cf24e1494a13542e2f189c0518ba6e67c3c55ebb9476a22"}})}
+ else{json!({"schema":"synergy-existing-validator-superset-guard-v1","source_sha256":"fbfc9448ee3a50aa48431881fb63cf177e6882119382965da8206806b1a67e5f","unit_sha256":"f0a6be0be54e07d76d5be708f75a2d54abbfe9e0f3a4e36b8f9ee53062fc8634","pid":"4092379"})}
+}
+pub(super) fn upgrade_reply_for_target(target:&Target,request:&Request,reply:&Value)->Result<Value,&'static str>{
+ let fields=["preserved_validator_relay","preserved_validator_superset_guard"];
+ let extras:Vec<_>=fields.iter().filter(|field|reply["result"].get(**field).is_some()).collect();
+ if extras.is_empty(){return upgrade_reply(request,reply)}
+ if extras.len()!=1{return Err(UPGRADE_UNCERTAIN)}
+ let field=*extras[0];let relay=field==fields[0];let result=&reply["result"];
+ let host=if relay{"62.146.182.208"}else{"62.146.182.209"};
+ let origin=if relay{"34aa1fb1f23bc8df7ed6a389ed356715bafa265df2ff5cc1b96a6baa91528b03"}else{"ea4a3ddc560bfd54f66be60687c539d9ee162defc8f49cf67b9407f32e5f565b"};
+ if target.kind!="remote"||target.guest.is_some()||target.host.as_deref()!=Some(host)||target.port.unwrap_or(22)!=22||target.root!=ROOT
+  ||request.parameters["manifest_sha256"]!="08c5a96e55661e6ef1db05742ae5095aee0a9c086bc244b7c26ddefa8760dec8"||request.parameters["release_id"]!="synergy-linux-430c83ba0106c2be"
+  ||!matches!(result["old_package_sha256"].as_str(),Some(v) if v==origin||v=="d576303a9334ed2ad8b8c81787b1e07adc82d22df312d4574df961c3879bbd03")
+  ||result[field]!=preserved_upgrade_record(relay){return Err(UPGRADE_UNCERTAIN)}
+ let mut legacy=reply.clone();legacy["result"].as_object_mut().ok_or(UPGRADE_UNCERTAIN)?.remove(field);
+ upgrade_reply(request,&legacy)
 }
 
 pub(super) fn upgrade_reply(request: &Request, reply: &Value) -> Result<Value, &'static str> {
@@ -866,6 +934,9 @@ pub(super) fn node_service_reply(operation: &str, reply: &Value) -> Result<Value
                 if operation != "stop" => ("vpn_readiness_required", "The controller could not confirm the current bound VPN. Read VPN status again."),
             (Some("qualification_required"), Some("Operation has not passed host qualification")) =>
                 ("qualification_required", "The host policy does not qualify this node service action."),
+            (Some("qualification_required"), Some("Gateway startup requires an authenticated public Sentry upstream"))
+                if operation != "stop" =>
+                ("qualification_required", "Gateway startup requires an authenticated public Sentry upstream"),
             (Some("authorization_required"), Some("Exact request needs one-time host operator authorization" | "Host authorization expired or differs")) =>
                 ("authorization_required", "A matching one-use host grant is required for this node service action."),
             _ => return Err(UNCERTAIN),
@@ -1056,13 +1127,13 @@ pub(super) fn exact_genesis_mutation_reply(reply: &Value) -> bool {
 
 // Receipt identity fields are checked before a JSON object can discard duplicate
 // keys. Genesis enrollment remains an exact string checked separately.
-struct UniqueReceiptObject(serde_json::Map<String,Value>);
+struct UniqueReceiptObject<const PRESERVATION:bool=false>(serde_json::Map<String,Value>);
 
-impl<'de> Deserialize<'de> for UniqueReceiptObject {
+impl<'de,const PRESERVATION:bool> Deserialize<'de> for UniqueReceiptObject<PRESERVATION> {
     fn deserialize<D: de::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
-        struct UniqueFields;
-        impl<'de> de::Visitor<'de> for UniqueFields {
-            type Value = UniqueReceiptObject;
+        struct UniqueFields<const PRESERVATION:bool>;
+        impl<'de,const PRESERVATION:bool> de::Visitor<'de> for UniqueFields<PRESERVATION> {
+            type Value = UniqueReceiptObject<PRESERVATION>;
 
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 formatter.write_str("an owner receipt object with unique field names")
@@ -1074,6 +1145,8 @@ impl<'de> Deserialize<'de> for UniqueReceiptObject {
                     if fields.contains_key(&key) { return Err(de::Error::custom("duplicate owner receipt field")); }
                     let value = match key.as_str() {
                         "result" | "error" | "installation" => Value::Object(input.next_value::<UniqueReceiptObject>()?.0),
+                        "preserved_validator_relay" | "preserved_validator_superset_guard" => Value::Object(input.next_value::<UniqueReceiptObject<true>>()?.0),
+                        "files" if PRESERVATION => Value::Object(input.next_value::<UniqueReceiptObject>()?.0),
                         _ => input.next_value()?,
                     };
                     fields.insert(key, value);
@@ -1081,7 +1154,7 @@ impl<'de> Deserialize<'de> for UniqueReceiptObject {
                 Ok(UniqueReceiptObject(fields))
             }
         }
-        decoder.deserialize_map(UniqueFields)
+        decoder.deserialize_map(UniqueFields::<PRESERVATION>)
     }
 }
 
@@ -1244,6 +1317,7 @@ fn formation_preparation_reply(request: &Request, reply: &Value) -> Result<Value
 
 fn health_reply(reply: &Value) -> Result<Value, &'static str> {
     if reply["result"]["schema"]=="nodenetwork-gateway-health-v1"{return crate::gateway_health::reply(reply)}
+    if reply["result"]["schema"]=="nodenetwork-sentry-health-v1"{return crate::rpc_deployment::sentry_health(reply)}
     use std::collections::HashSet;
     const UNSUPPORTED: &str = "The selected controller returned unsupported service health evidence.";
     if reply["ok"] != true {
@@ -1333,11 +1407,17 @@ pub(super) fn boot_policy_reconciliation(reply:&Value)->Result<Option<String>,St
  }}Err(invalid())
 }
 
+pub(super) fn mutation_acknowledgement_for_target(target:&Target,request:&Request,reply:Value)->Result<Value,String>{
+ if request.operation=="upgrade"{request.validate()?;upgrade_reply_for_target(target,request,&reply).map_err(String::from)}
+ else{mutation_acknowledgement(request,reply)}
+}
 pub(super) fn mutation_acknowledgement(request:&Request,reply:Value)->Result<Value,String>{
  if !request.validate()? {return Ok(reply)}
+ if matches!(request.operation.as_str(),"r1_identity_prove"|"r1_identity_rebind"){return crate::r1_identity_proof::result(request,&reply).map_err(String::from)}
  if !exact_genesis_mutation_reply(&reply){return Err("Controller mutation acknowledgement is ambiguous; inspect the original target before another change.".into())}
  if request.operation=="genesis_bind"&&reply["ok"]==false{return genesis_bind_reply(request,&reply).map_err(String::from)}
  let checked=match request.operation.as_str(){
+  "r1_identity_generate"=>crate::r1_identity_creation::sealed_reply(request,&reply),
   "install"=>install_reply(request,&reply),
   "upgrade"=>upgrade_reply(request,&reply),
   "register"=>register_service_reply(&reply),
@@ -1384,15 +1464,20 @@ pub(super) fn mutation_acknowledgement(request:&Request,reply:Value)->Result<Val
 pub(super) async fn execute_pinned(target:Target,request:Request,control_dir:&Path,known_hosts:Option<&Path>)->Result<Value,String>{
     target.validate()?;request.validate()?;
     let wire=request.canonical().to_string();
-    let input_limit=if request.operation=="genesis_stage"{12*1024*1024}else if matches!(request.operation.as_str(),"network_formation_prepare"|"network_transport_prepare"|"treasury_send_prepare"|"gateway_admission_prepare"|"gateway_admission_preflight"|"gateway_target_commission"|"gateway_target_commission_preflight"){2*1024*1024}else{REQUEST_LIMIT};
-    let output_limit=if request.operation=="network_transport_export"{4*1024*1024+16384}else if matches!(request.operation.as_str(),"network_formation_export"|"treasury_send_preflight"){2*1024*1024}else{LIMIT};
+    let input_limit=if matches!(request.operation.as_str(),"r1_identity_prove"|"r1_identity_rebind"){crate::r1_identity_proof::MAX_REQUEST}else if request.operation=="genesis_stage"{12*1024*1024}else if request.operation.starts_with("validator_admission_"){8*1024*1024}else if request.operation.starts_with("wallet_release_"){128*1024}else if request.operation.starts_with("ethereum_activation_")||request.operation.starts_with("membership_retirement_"){256*1024}else if matches!(request.operation.as_str(),"network_formation_prepare"|"network_transport_prepare"|"treasury_send_prepare"|"gateway_admission_prepare"|"gateway_admission_preflight"|"gateway_target_commission"|"gateway_target_commission_preflight"|"sentry_commission"|"sentry_commission_preflight"|"gateway_route_preflight"|"gateway_route_update"|"validator_ingress_preflight"|"validator_ingress_update"){2*1024*1024}else{REQUEST_LIMIT};
+    let output_limit=if matches!(request.operation.as_str(),"r1_identity_prove"|"r1_identity_rebind")||crate::r1_identity_proof::observed_operation(&request.operation).is_some(){crate::r1_identity_proof::MAX_RESPONSE}else if request.operation=="network_transport_export"{4*1024*1024+16384}else if matches!(request.operation.as_str(),"network_formation_export"|"treasury_send_preflight"){2*1024*1024}else{LIMIT};
     if wire.len()>=input_limit{return Err("Controller request exceeds the operation's safe wire limit.".into())}
     let _serial=SERIAL.lock().await;
     let reply=exchange(&target,wire.as_bytes(),if request.operation=="vpn_enroll"{240}else{180},control_dir,known_hosts,true,output_limit).await?;
     match request.operation.as_str(){
+     "target"=>user_target_reply(&reply).map_err(String::from),
      "health"=>health_reply(&reply).map_err(String::from),
      "inventory"=>crate::node_removal_scope::inventory_reply(&reply).map_err(String::from),
      "r1_identity_preview"=>crate::r1_identity_creation::reply(&request,&reply).map_err(String::from),
+     "r1_identity_generate"=>crate::r1_identity_creation::sealed_reply(&request,&reply).map_err(String::from),
+     "r1_identity_prove"|"r1_identity_rebind"=>crate::r1_identity_proof::result(&request,&reply).map_err(String::from),
+     "r1_identity_proof_result"|"r1_identity_rebind_result"=>crate::r1_identity_proof::observation_result(&request,&reply).map_err(String::from),
+     "r1_identity_status"=>crate::r1_identity_creation::status_reply(&request,&reply).map_err(String::from),
      "install_preflight"=>install_preflight_reply(&request,&reply).map_err(String::from),
      "upgrade_preflight"=>upgrade_preflight_reply(&request,&reply).map_err(String::from),
      "uninstall_preflight"=>crate::node_removal_scope::reply(&reply).map_err(String::from),
@@ -1406,17 +1491,23 @@ pub(super) async fn execute_locked(target: &Target, request: &Request, control_d
     let wire=request.canonical().to_string();
     let deadline=if request.operation == "vpn_enroll" { 240 } else { 180 };
     let strict=matches!(request.operation.as_str(),"genesis_bind"|"identity_preflight"|"identity_generate"|"identity_status");
-    let value=exchange(target,wire.as_bytes(),deadline,control_dir,known_hosts,strict,LIMIT).await?;
+    let output_limit=if crate::r1_identity_proof::observed_operation(&request.operation).is_some(){crate::r1_identity_proof::MAX_RESPONSE}else{LIMIT};
+    let value=exchange(target,wire.as_bytes(),deadline,control_dir,known_hosts,strict,output_limit).await?;
     let result=match request.operation.as_str() {
+        "target" => user_target_reply(&value),
         "health" => health_reply(&value),
         "diagnostics" => crate::node_diagnostics::reply(&value),
         "inventory" => crate::node_removal_scope::inventory_reply(&value),
         "r1_identity_preview" => crate::r1_identity_creation::reply(request,&value),
+        "r1_identity_generate" => crate::r1_identity_creation::sealed_reply(request,&value),
+        "r1_identity_prove"|"r1_identity_rebind" => crate::r1_identity_proof::result(request,&value),
+        "r1_identity_proof_result"|"r1_identity_rebind_result" => crate::r1_identity_proof::observation_result(request,&value),
+        "r1_identity_status" => crate::r1_identity_creation::status_reply(request,&value),
         "install_preflight" => install_preflight_reply(request, &value),
         "install" => install_reply(request, &value),
         "register" => register_service_reply(&value),
         "upgrade_preflight" => upgrade_preflight_reply(request, &value),
-        "upgrade" => upgrade_reply(request, &value),
+        "upgrade" => upgrade_reply_for_target(target,request, &value),
         "recovery_preflight" => recovery_preflight_reply(&value),
         "uninstall_preflight" => crate::node_removal_scope::reply(&value),
         "uninstall" => crate::node_removal_scope::removal_reply(&value),
@@ -2276,6 +2367,26 @@ async fn exchange(target:&Target,wire:&[u8],deadline:u64,control_dir:&Path,known
         }
     }
 
+    #[test]fn preservation_nested_files_do_not_collapse_duplicate_identity_pins(){
+      for raw in [r#"{"version":1,"ok":true,"result":{"preserved_validator_relay":{"files":{"config/x":"first","config/x":"second"}}}}"#,r#"{"version":1,"ok":true,"result":{"preserved_validator_superset_guard":{"pid":"1","pid":"2"}}}"#]{assert!(decode_receipt_reply(raw.as_bytes()).is_err());}
+      assert!(decode_receipt_reply(br#"{"version":1,"ok":true,"result":{"files":["legacy-array"]}}"#).is_ok());
+    }
+    #[test]fn upgrade_preservation_ack_is_exact_target_request_and_native_record_bound(){
+      let request=Request{version:1,operation:"upgrade".into(),parameters:json!({"release_id":"synergy-linux-430c83ba0106c2be","manifest_sha256":"08c5a96e55661e6ef1db05742ae5095aee0a9c086bc244b7c26ddefa8760dec8"})};
+      for relay in [false,true]{
+       let target=Target{kind:"remote".into(),host:Some(if relay{"62.146.182.208"}else{"62.146.182.209"}.into()),port:Some(22),root:ROOT.into(),guest:None};
+       let field=if relay{"preserved_validator_relay"}else{"preserved_validator_superset_guard"};
+       let origin=if relay{"34aa1fb1f23bc8df7ed6a389ed356715bafa265df2ff5cc1b96a6baa91528b03"}else{"ea4a3ddc560bfd54f66be60687c539d9ee162defc8f49cf67b9407f32e5f565b"};
+       let mut result=json!({"format":"synergy-software-upgrade-completed-v1","root":ROOT,"old_package_sha256":origin,"new_package_sha256":request.parameters["manifest_sha256"],"package_sha256":request.parameters["manifest_sha256"],"resumed":false,"consensus_started":false,"automatic_restart":false,"vpn_stopped":false,"vpn_restart_required":true,"custody_or_state_copied":false});
+       result[field]=preserved_upgrade_record(relay);let reply=json!({"version":1,"ok":true,"result":result});
+       assert_eq!(upgrade_reply_for_target(&target,&request,&reply).unwrap()["result"]["outcome"],"completed");
+       assert!(upgrade_reply(&request,&reply).is_err());
+       for (key,value) in [("pid",json!("999")),("schema",json!("foreign")),("unexpected",json!(true))]{let mut bad=reply.clone();bad["result"][field][key]=value;assert!(upgrade_reply_for_target(&target,&request,&bad).is_err());}
+       for(key,value)in[("old_package_sha256",json!("f".repeat(64))),("new_package_sha256",json!("f".repeat(64))),("consensus_started",json!(true)),("automatic_restart",json!(true)),("vpn_stopped",json!(true)),("custody_or_state_copied",json!(true)),("unexpected",json!(true))]{let mut bad=reply.clone();bad["result"][key]=value;assert!(upgrade_reply_for_target(&target,&request,&bad).is_err(),"{key}");}
+       let mut foreign=target.clone();foreign.host=Some("foreign".into());assert!(upgrade_reply_for_target(&foreign,&request,&reply).is_err());foreign=target.clone();foreign.port=Some(5619);assert!(upgrade_reply_for_target(&foreign,&request,&reply).is_err());
+       let mut both=reply.clone();both["result"][if relay{"preserved_validator_superset_guard"}else{"preserved_validator_relay"}]=preserved_upgrade_record(!relay);assert!(upgrade_reply_for_target(&target,&request,&both).is_err());
+      }
+    }
     #[test] fn reviewed_upgrade_receipt_rejects_ambiguous_raw_installation_identity() {
         let raw=r#"{"version":1,"ok":true,"result":{"installation":{"package_sha256":"first","package_sha\u0032\u0035\u0036":"second"}}}"#;
         assert!(decode_receipt_reply(raw.as_bytes()).is_err());
@@ -2459,5 +2570,20 @@ mod vpn_stop_tests {
   }}
   let status=json!({"version":1,"ok":true,"result":{"schema":"nodenetwork-boot-policy-status-v1","node_enabled":false,"vpn_enabled":false,"applied":false,"request_sha256":null,"runtime_changed":false}});assert_eq!(boot_policy_reconciliation(&status).unwrap(),None);
   for(field,value)in[("applied",json!(true)),("node_enabled",json!(null)),("request_sha256",json!("a".repeat(64))),("runtime_changed",json!(true)),("extra",json!(false))]{let mut bad=status.clone();bad["result"][field]=value;assert!(boot_policy_reconciliation(&bad).is_err());}
+ }
+}
+
+#[cfg(test)]mod user_capability_tests{
+ use super::*;
+ #[test]fn projects_current_controller_136_rows_to_bounded_user_scope_and_refuses_drift(){
+  let mut rows=(0..109).map(|n|json!({"operation":format!("user_{n}"),"kind":"read","available":true,"blocker":null})).collect::<Vec<_>>();
+  rows.extend((0..27).map(|n|json!({"operation":format!("gateway_{n}"),"kind":"mutation","available":true,"blocker":null})));
+  let reply=json!({"version":1,"ok":true,"result":{"root":ROOT,"controllerVersion":1,"installed_role":"validator","operations":rows}});
+  let projected=user_target_reply(&reply).unwrap();assert_eq!(projected["result"]["operations"].as_array().unwrap().len(),109);assert_eq!(reply["result"]["operations"].as_array().unwrap().len(),136);
+  let mut too_many=reply.clone();too_many["result"]["operations"].as_array_mut().unwrap().extend((109..129).map(|n|json!({"operation":format!("user_{n}"),"kind":"read","available":true,"blocker":null})));assert!(user_target_reply(&too_many).is_err());
+  let mut too_many=reply.clone();too_many["result"]["operations"].as_array_mut().unwrap().extend((27..52).map(|n|json!({"operation":format!("gateway_{n}"),"kind":"mutation","available":true,"blocker":null})));assert!(user_target_reply(&too_many).is_err());
+  let mut wrong=reply.clone();wrong["result"]["installed_role"]=json!("rpc_gateway");assert!(user_target_reply(&wrong).is_err());
+  let mut duplicate=reply.clone();duplicate["result"]["operations"][1]=duplicate["result"]["operations"][0].clone();assert!(user_target_reply(&duplicate).is_err());
+  let mut malformed=reply;malformed["result"]["operations"][0]["kind"]=json!("shell");assert!(user_target_reply(&malformed).is_err());
  }
 }

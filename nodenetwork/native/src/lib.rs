@@ -37,16 +37,20 @@ pub mod fleet_readiness;
 
 pub mod treasury;
 pub mod treasury_send;
+pub mod governed_activation;
+pub mod control_restore;
+mod governed_activation_fee;
 mod vpn_credential;
 
 pub mod consensus_observation;
 mod gateway_admission;
 mod gateway_target;
+mod rpc_deployment;
+mod sentry_vpn_access;
 
 mod operator_auth;
 mod gateway_health;
 mod gateway_vpn;
-mod gateway_access;
 #[cfg(target_os="macos")]
 mod operator_credential;
 
@@ -54,3 +58,9 @@ mod runtime_probe;
 mod legacy_gateway_plan;
 mod legacy_peer_preflight;
 mod chain1266_relocation;
+
+pub mod wallet_release;
+
+mod validator_admission;
+
+mod r1_identity_proof;

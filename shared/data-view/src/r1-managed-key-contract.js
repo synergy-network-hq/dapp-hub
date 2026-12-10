@@ -12,16 +12,16 @@ function exact(value, fields) {
   if (keys.length!==fields.length || !fields.every(k=>Object.hasOwn(value,k))) fail();
 }
 function text(value) {
-  if (typeof value!=='string' || !/^[!-~]{1,120}$/.test(value)) fail();
+  if (typeof value!=='string' || !/^[!-~]{1,120}$(?![\s\S])/.test(value)) fail();
   return value;
 }
 function hex(value, width, nonzero=false) {
-  if (typeof value!=='string' || value.length!==width || !/^[a-f0-9]+$/.test(value)
+  if (typeof value!=='string' || value.length!==width || !/^[a-f0-9]+$(?![\s\S])/.test(value)
       || (nonzero && !/[1-9a-f]/.test(value))) fail();
   return value;
 }
 function generation(value) {
-  if (typeof value!=='string' || !/^[1-9][0-9]{0,19}$/.test(value) || BigInt(value)>MAX_U64) fail();
+  if (typeof value!=='string' || !/^[1-9][0-9]{0,19}$(?![\s\S])/.test(value) || BigInt(value)>MAX_U64) fail();
   return value;
 }
 export function r1ManagedKeyCreationRequest(parameters) {
@@ -38,6 +38,14 @@ export function r1ManagedKeyCreationRequest(parameters) {
   hex(frame,frame.length);
   const copy=Object.freeze(Object.fromEntries(PARAMS.map(k=>[k,parameters[k]])));
   return Object.freeze({version:1,operation:'r1_identity_generate',parameters:copy});
+}
+// Import the same complete public request emitted by the managed workflow.
+// Its envelope cannot turn a preview, another operation or private data into
+// creation authority; APQE and the native controller still admit the request.
+export function parseR1ManagedKeyCreationRequest(request) {
+  exact(request,['version','operation','parameters']);
+  if (request.version!==1 || request.operation!=='r1_identity_generate') fail();
+  return r1ManagedKeyCreationRequest(request.parameters);
 }
 export function r1ManagedKeyStatusRequest(slot_ref, original_request_sha256) {
   text(slot_ref);hex(original_request_sha256,64);
@@ -63,12 +71,12 @@ export function correlateR1SealedKeyReceipt(reply, parameters, expectedRequestSh
   const request=r1ManagedKeyCreationRequest(parameters);
   hex(expectedRequestSha256,64);
   const r=replyResult(reply);
-  exact(r,['schema','stage','request_sha256','slot_ref','key_generation',
+  exact(r,['schema','stage','request_sha256','slot_ref','key_generation','journal_generation',
     'public_key_record','envelope_commitment_hex','runtime_authority_granted']);
   if (r.schema!=='synergy-r1-managed-sealed-key-v1' || r.stage!=='sealed_pending'
       || r.runtime_authority_granted!==false || r.request_sha256!==expectedRequestSha256
       || r.slot_ref!==request.parameters.slot_ref || r.key_generation!==request.parameters.key_generation) fail();
-  hex(r.envelope_commitment_hex,128);
+  generation(r.journal_generation);hex(r.envelope_commitment_hex,128);
   return Object.freeze({...r,public_key_record:publicKey(r.public_key_record,request.parameters)});
 }
 export function correlateR1ManagedKeyStatus(reply, slot_ref, original_request_sha256) {
@@ -76,13 +84,13 @@ export function correlateR1ManagedKeyStatus(reply, slot_ref, original_request_sh
   const r=replyResult(reply);
   const sealed=r.stage==='sealed_pending';
   exact(r,['schema','slot_ref','original_request_sha256','runtime_authority_granted','stage',
-    ...(sealed?['key_generation','public_key_record','envelope_commitment_hex']:[])]);
+    ...(sealed?['key_generation','journal_generation','public_key_record','envelope_commitment_hex']:[])]);
   if (r.schema!=='synergy-r1-managed-key-status-v1' || r.slot_ref!==request.parameters.slot_ref
       || r.original_request_sha256!==request.parameters.original_request_sha256
       || r.runtime_authority_granted!==false
       || !['absent','generating_requires_reconciliation','sealed_pending'].includes(r.stage)) fail();
   if (!sealed) return Object.freeze({...r});
-  generation(r.key_generation);hex(r.envelope_commitment_hex,128);
+  generation(r.key_generation);generation(r.journal_generation);hex(r.envelope_commitment_hex,128);
   const key=publicKey(r.public_key_record);
   if (key.key_generation!==r.key_generation) fail();
   return Object.freeze({...r,public_key_record:key});

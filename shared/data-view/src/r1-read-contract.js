@@ -1,3 +1,4 @@
+import {isAccountReadAddress,isTransactionIdentifier} from "../../../../../../PortableSSD/02-Synergy-Network/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
 // Wire validation only; the expected coordinate must come from independently
 // authenticated Genesis authority. Matching these fields never verifies a proof.
 // Mirrors Core synergy-rpc/r1_read.rs and protocol-types/network_r1.rs.
@@ -25,7 +26,7 @@ export function r1NetworkCoordinate(value) {
  const identity = profile(value.identity_profile);
  const genesis = digest(value.genesis_commitment,'SHA3-384',48,true);
  if (identity.name !== 'APQE-NATIVE-ID' || identity.revision !== 1
-  || genesis.profile.name !== 'SYNERGY-GENESIS-R1' || genesis.profile.revision !== 1) return fail();
+  || genesis.profile.name !== 'SYNERGY-GENESIS-R1' || genesis.profile.revision !== (value.chain_id==='9969'?3:1)) return fail();
  return {
   chain_id:value.chain_id,
   network_incarnation_commitment:digest(value.network_incarnation_commitment,'SHA3-512',64),
@@ -50,12 +51,12 @@ export function r1PublicReadRequest(method, args, expectedCoordinate, requestId)
   parsed = {};
  } else if (accountMethods.has(method)) {
   if (!object(args,['address']) && !object(args,['address','at_height'])) return fail();
-  if (typeof args.address !== 'string' || !/^(synw|syns|syna|synm|synu|synq)\.2\.[A-Za-z0-9_-]{64}$/.test(args.address)
+  if (typeof args.address !== 'string' || !isAccountReadAddress(args.address)
    || args.at_height != null && !decimal(args.at_height)) return fail();
   parsed = {address:args.address,...(Object.hasOwn(args,'at_height')?{at_height:args.at_height}:{})};
  } else if (transactionMethods.has(method)) {
   if (!object(args,['transaction_id']) || typeof args.transaction_id !== 'string'
-   || !/^syntxn[A-Za-z0-9_-]{64}$/.test(args.transaction_id)) return fail();
+   || !isTransactionIdentifier(args.transaction_id)) return fail();
   parsed = {transaction_id:args.transaction_id};
  } else if (method === 'synergy_getBlock') {
   if ((!object(args,['height']) && !object(args,['block_commitment']) && !object(args,['height','block_commitment']))

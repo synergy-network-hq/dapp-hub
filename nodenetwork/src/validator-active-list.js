@@ -1,3 +1,4 @@
+import {isNativeAddress} from "../../../../../PortableSSD/02-Synergy-Network/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
 import {validatorIdentityText} from './node-identity-text.js';
 import {readProtocolObservation, rpcReadinessObservation} from '@synergy-network/dapp-data-view/protocol-observations';
 import {validatorLookupAddress} from './validator-lookup.js';
@@ -14,7 +15,7 @@ export function validatorActiveListing(value, address, receivedAt = Date.now()) 
   if (!row || typeof row !== 'object' || Array.isArray(row) || row.status !== 'Active'
    || typeof row.address !== 'string' || row.address.trim() !== row.address) throw Error(unsupported);
   let identity;
-  try { identity = validatorIdentityText(row.address, {allowHistorical: !expected.includes('.')}); }
+  try { identity = validatorIdentityText(row.address, {allowHistorical: !isNativeAddress(expected)}); }
   catch { throw Error(unsupported); }
   if (identities.has(identity)) throw Error(unsupported);
   identities.add(identity);

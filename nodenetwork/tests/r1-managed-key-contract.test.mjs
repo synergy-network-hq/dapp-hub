@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {r1ManagedKeyCreationRequest as create,r1ManagedKeyStatusRequest as status,
+import {r1ManagedKeyCreationRequest as create,parseR1ManagedKeyCreationRequest as parse,r1ManagedKeyStatusRequest as status,
   correlateR1SealedKeyReceipt as sealed,correlateR1ManagedKeyStatus as observe}
   from '../../shared/data-view/src/r1-managed-key-contract.js';
 // Public transport-only fixtures. The scope bytes deliberately confer no APQE approval.
@@ -13,7 +13,7 @@ function params(algorithm='ML-DSA-87') {return {release_id:'PUBLIC-SYNTHETIC-REL
 const sizes={'ML-DSA-87':2592,'ML-DSA-65':1952,'ML-KEM-1024':1568};
 function result(p=params()) {return {version:1,ok:true,result:{
   schema:'synergy-r1-managed-sealed-key-v1',stage:'sealed_pending',request_sha256:digest,
-  slot_ref:p.slot_ref,key_generation:p.key_generation,public_key_record:{
+  slot_ref:p.slot_ref,key_generation:p.key_generation,journal_generation:'7',public_key_record:{
     role:p.role,algorithm:p.algorithm,key_generation:p.key_generation,
     full_public_key_hex:'ab'.repeat(sizes[p.algorithm])},
   envelope_commitment_hex:'cd'.repeat(64),runtime_authority_granted:false}};}
@@ -23,6 +23,26 @@ test('current creation DTO preserves exact native fields, full u64 and immutable
   assert.equal(r.parameters.key_generation,'18446744073709551615');
   p.role='changed';assert.equal(r.parameters.role,'root');
   assert.ok(Object.isFrozen(r));assert.ok(Object.isFrozen(r.parameters));
+});
+test('the canonical complete public request roundtrips through the file boundary',()=>{
+  const request=create(params());
+  const imported=parse(JSON.parse(JSON.stringify(request)));
+  assert.deepEqual(imported,request);
+  assert.ok(Object.isFrozen(imported.parameters));
+  for (const changed of [params(),{...request,version:2},{...request,operation:'r1_identity_preview'},
+    {...request,approved:true},{...request,private_key:'secret'},
+    {...request,parameters:{...params(),secret_key:'secret'}}]) assert.throws(()=>parse(changed));
+});
+test('canonical public fields reject trailing newlines without normalizing',()=>{
+  for(const key of ['release_id','slot_ref','role','key_generation','manifest_sha256',
+    'provider_report_sha256','operation_nonce_hex','creation_scope_commitment_hex',
+    'profile_catalog_commitment_hex','creation_scope_frame_hex']) {
+    const p=params();
+    // Preserve exact width for fixed-width fields to exercise the absolute end.
+    const fixed=key.includes('sha256')||key.includes('commitment')||key==='operation_nonce_hex';
+    p[key]=(fixed?p[key].slice(0,-1):p[key])+'\n';
+    assert.throws(()=>parse({version:1,operation:'r1_identity_generate',parameters:p}),key);
+  }
 });
 test('unknown fields, private material and numeric generations are rejected',()=>{
   for(const patch of [{secret_key:'private'},{key_generation:1},{key_generation:'01'},
@@ -82,4 +102,32 @@ test('sealed status must bind public generation, original request and scope stat
   r.result.schema='synergy-r1-managed-key-status-v1';r.result.original_request_sha256=digest;
   assert.equal(observe(r,params().slot_ref,digest).public_key_record.algorithm,'ML-DSA-87');
   r.result.public_key_record.key_generation='1';assert.throws(()=>observe(r,params().slot_ref,digest));
+});
+
+test('journal counter retains its own full width after independent key generation',()=>{
+  for(const journal_generation of ['1','7','18446744073709551615']) {
+    const r=result();r.result.journal_generation=journal_generation;
+    assert.equal(sealed(r,params(),digest).journal_generation,journal_generation);
+    delete r.result.request_sha256;r.result.original_request_sha256=digest;
+    r.result.schema='synergy-r1-managed-key-status-v1';
+    assert.equal(observe(r,params().slot_ref,digest).journal_generation,journal_generation);
+  }
+});
+test('missing or malformed journal counters cannot be guessed from key generation',()=>{
+  for(const value of [undefined,null,7,'0','07','18446744073709551616','7\n']) {
+    const r=result();if(value===undefined) delete r.result.journal_generation;
+    else r.result.journal_generation=value;
+    assert.throws(()=>sealed(r,params(),digest));
+    delete r.result.request_sha256;r.result.original_request_sha256=digest;
+    r.result.schema='synergy-r1-managed-key-status-v1';
+    assert.throws(()=>observe(r,params().slot_ref,digest));
+  }
+});
+test('absent and ambiguous observations cannot claim a journal generation',()=>{
+  for(const stage of ['absent','generating_requires_reconciliation']) {
+    const r={version:1,ok:true,result:{schema:'synergy-r1-managed-key-status-v1',stage,
+      slot_ref:params().slot_ref,original_request_sha256:digest,
+      runtime_authority_granted:false,journal_generation:'7'}};
+    assert.throws(()=>observe(r,params().slot_ref,digest));
+  }
 });

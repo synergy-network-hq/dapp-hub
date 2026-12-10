@@ -73,7 +73,7 @@ export async function readNodeNetwork(request, profile, signal) {
 export const R5_BASELINE=Object.freeze({release_id:'synergy-linux-389c509e47e55219',manifest_sha256:'43eae3fdc42a2bff9e0ba2fa369d708fb60d14e90c6e18a6f344f5071c6cb23b'});
 export function controllerOperation(target,operation){
  const unavailable={available:false,blocker:'Inspect an enrolled target to establish unambiguous controller capabilities.'};
- if(!Array.isArray(target?.operations)||target.operations.length>100)return unavailable;
+ if(!Array.isArray(target?.operations)||target.operations.length>128)return unavailable;
  const matches=target.operations.filter(row=>row&&typeof row==='object'&&!Array.isArray(row)&&row.operation===operation);
  if(matches.length!==1)return unavailable;
  const entry=matches[0];

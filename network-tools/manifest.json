@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "network-tools",
   "name": "Network Tools",
-  "desc": "RPC/API/connectivity/network diagnostics",
+  "desc": "Check network connections and service endpoints.",
   "audience": "Developers / Operators",
   "status": "coming-soon",
   "publisher": "Synergy Network",

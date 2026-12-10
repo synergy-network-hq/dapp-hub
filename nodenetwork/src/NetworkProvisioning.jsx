@@ -5,29 +5,20 @@ import {
  readNetworkProfiles, sameNetworkProfile, signedOriginFiles, validateNetworkProfile,
 } from './network-provisioning.js';
 
+// Presentation opt-in only; all native release and target authorization gates remain mandatory.
+export const sentryRecoveryEnabled = false; // Internal Gateway/Sentry operations are outside user NodeNetwork.
+const visibleProfile = profile => sentryRecoveryEnabled || isPublicProvisioningProfile(profile);
+const routingFields = [['public_hostname','Public RPC hostname'],['listen_address','Loopback listener'],['validator_address','Authenticated validator identity'],['sentry_endpoints','Public Sentry IP and port, one per line'],['allowed_origins','Allowed HTTPS origins, one per line']];
+const sentryFields = [['listen','Public Sentry IP and port'],['gateway_ip','Approved public gateway IP'],['validator_address','Authenticated validator identity'],['validator_rpc_port','Private validator RPC port'],['vpn_provider_sha256','Approved VPN provider SHA-256'],['vpn_credential_locator_sha256','Credential locator SHA-256']];
+const gatewayDraft = () => ({public_hostname:'',listen_address:'',validator_address:'',sentry_endpoints:'',allowed_origins:'',tls:'required',protocol:'synergy-json-rpc-v1'});
 const fields = [
  ['profile_id', 'Profile ID'], ['network_name', 'Network name'], ['network_id', 'Network ID'],
  ['chain_id', 'Chain ID'], ['genesis_hash', 'Logical Genesis SHA-256'], ['node_name', 'Node name'],
 ];
-const routingFields = [
- ['public_hostname', 'Public RPC hostname'], ['listen_address', 'Loopback listener'],
- ['validator_address', 'Approved upstream validator address'], ['validator_relay_port', 'Upstream RPC relay port'], ['vpn_provider_sha256', 'VPN provider SHA-256'],
- ['vpn_credential_locator_sha256', 'VPN credential locator SHA-256'],
- ['allowed_origins', 'Allowed HTTPS origins, one per line'],
-];
-
-function gatewayDraft() {
- return {
-  public_hostname: '', listen_address: '', validator_address: '', vpn_provider_sha256: '',
-  vpn_credential_locator_sha256: '',
-  allowed_origins: '', validator_relay_port: '', tls: 'required', protocol: 'synergy-json-rpc-v1',
- };
-}
-
 function emptyDraft() {
  return {
   schema: networkProfileSchema, ...Object.fromEntries(fields.map(([key]) => [key, ''])),
-  role: 'rpc_gateway', gateway: gatewayDraft(),
+  role: 'validator', gateway: null,
   origin: Object.fromEntries(signedOriginFiles.map(name => [name, ''])),
  };
 }
@@ -50,7 +41,9 @@ export function useNetworkProvisioning(target) {
   setState({store: next, error: ''});
  }
 
- function save(profile) {
+ function save(profile, selectForTarget = false) {
+  if (selectForTarget && !sentryRecoveryEnabled) throw Error('Engineering recovery settings are unavailable.');
+  if (selectForTarget && !targetKey) throw Error('Save the managed target before selecting its network profile.');
   validateNetworkProfile(profile);
   update(store => {
    const remaining = store.profiles.filter(value => value.profile_id !== profile.profile_id);
@@ -59,7 +52,10 @@ export function useNetworkProvisioning(target) {
    const selections = prior && !sameNetworkProfile(prior, profile)
     ? Object.fromEntries(Object.entries(store.selections).filter(([, id]) => id !== profile.profile_id))
     : store.selections;
-   return {profiles: [...remaining, profile], selections};
+   return {
+    profiles: [...remaining, profile],
+    selections: selectForTarget ? {...selections, [targetKey]: profile.profile_id} : selections,
+   };
   });
  }
 
@@ -81,6 +77,22 @@ export function useNetworkProvisioning(target) {
  return {profiles: state.store.profiles, selected, error: state.error, save, select, remove};
 }
 
+export function isPublicProvisioningProfile(profile) {
+ return !['rpc_gateway','sentry'].includes(profile?.role);
+}
+
+export function publicCreationRoles(roles) {
+ return sentryRecoveryEnabled ? roles : roles.filter(role => !['rpc_gateway','sentry'].includes(role.id));
+}
+
+export function RetainedInfrastructureNotice() {
+ return <WorkspaceCard title="Synergy-operated infrastructure"><p>This infrastructure profile is retained for Synergy-operated tooling. NodeNetwork manages user-operated roles; it will not provision or manage this target as a validator.</p></WorkspaceCard>;
+}
+
+export function PublicNodeWorkspace({profile,children}) {
+ return visibleProfile(profile) ? children : <RetainedInfrastructureNotice/>;
+}
+
 export function NetworkProvisioning({profiles, target, openGatewaySetup}) {
  const [draft, setDraft] = useState(emptyDraft);
  const [error, setError] = useState('');
@@ -88,16 +100,17 @@ export function NetworkProvisioning({profiles, target, openGatewaySetup}) {
 
  function change(key, value) {
   setDraft(previous => {
-   if (key === 'role') return {...previous, role: value, gateway: value === 'rpc_gateway' ? gatewayDraft() : null};
-   return {...previous, [key]: value};
+   if (key === 'role') {
+    const {sentry,gateway,...common}=previous;
+    return value === 'sentry' ? {...common,role:value,sentry:Object.fromEntries(sentryFields.map(([field])=>[field,'']))} : {...common,role:value,gateway:value === 'rpc_gateway' ? gatewayDraft() : null};
+   }
+   return {...previous,[key]:value};
   });
  }
 
  function edit(profile) {
-  setDraft({
-   ...profile, chain_id: String(profile.chain_id),
-   gateway: profile.gateway && {...profile.gateway, allowed_origins: profile.gateway.allowed_origins.join('\n')},
-  });
+  if (!visibleProfile(profile)) throw Error('Gateway and Sentry provisioning is managed by Synergy-operated tooling. Existing records are retained.');
+  setDraft({...profile, chain_id: String(profile.chain_id), ...(profile.role === 'sentry' ? {sentry:{...profile.sentry,validator_rpc_port:String(profile.sentry.validator_rpc_port)}} : {gateway:profile.gateway ? {...profile.gateway,allowed_origins:profile.gateway.allowed_origins.join('\n'),...(Object.hasOwn(profile.gateway,'sentry_endpoints')?{sentry_endpoints:profile.gateway.sentry_endpoints.join('\n')}:{})} : null})});
   setError('');
   setNotice('');
  }
@@ -110,15 +123,13 @@ export function NetworkProvisioning({profiles, target, openGatewaySetup}) {
 
  function draftProfile() {
   if (!/^[1-9][0-9]{0,15}$/.test(draft.chain_id)) throw Error('Enter a positive decimal chain ID.');
-  const gateway = draft.gateway && {
-   ...draft.gateway,
-   validator_relay_port: /^[1-9][0-9]{0,4}$/.test(draft.gateway.validator_relay_port)
-    ? Number(draft.gateway.validator_relay_port) : null,
-   vpn_provider_sha256: draft.gateway.vpn_provider_sha256?.trim() || null,
-   vpn_credential_locator_sha256: draft.gateway.vpn_credential_locator_sha256?.trim() || null,
-   allowed_origins: draft.gateway.allowed_origins.split('\n').map(s => s.trim()).filter(Boolean),
-  };
-  return validateNetworkProfile({...draft, chain_id: Number(draft.chain_id), gateway});
+  if (!visibleProfile(draft)) throw Error('Gateway and Sentry provisioning is managed by Synergy-operated tooling.');
+  if (!sentryRecoveryEnabled && profiles.profiles.some(profile => profile.profile_id === draft.profile_id && !isPublicProvisioningProfile(profile))) {
+   throw Error('This profile ID belongs to retained Synergy-operated infrastructure. Choose another public profile ID.');
+  }
+  const profile={...draft,chain_id:Number(draft.chain_id)};
+  if (draft.role === 'sentry') return validateNetworkProfile({...profile,sentry:{...draft.sentry,validator_rpc_port:Number(draft.sentry.validator_rpc_port)}});
+  return validateNetworkProfile({...profile,gateway:draft.gateway ? {...draft.gateway,allowed_origins:draft.gateway.allowed_origins.split('\n').map(v=>v.trim()).filter(Boolean),...(Object.hasOwn(draft.gateway,'sentry_endpoints')?{sentry_endpoints:draft.gateway.sentry_endpoints.split('\n').map(v=>v.trim()).filter(Boolean)}:{})} : null});
  }
 
  async function importProfile(event) {
@@ -144,20 +155,26 @@ export function NetworkProvisioning({profiles, target, openGatewaySetup}) {
   });
  }
 
+ const publicProfiles = profiles.profiles.filter(visibleProfile);
+ const selectedPublic = profiles.selected && visibleProfile(profiles.selected) ? profiles.selected : null;
  return <WorkspaceCard title="Network Provisioning">
   <p className="small muted">Select a profile for this target. Native setup verifies its signed network artifacts before installation.</p>
-  <label>Saved profiles<select value={profiles.selected?.profile_id ?? ''} disabled={!target || Boolean(profiles.error)}
-   onChange={event => run(() => { profiles.select(event.target.value); setNotice('Profile selected for the managed target.'); })}>
+  <label>Saved profiles<select value={selectedPublic?.profile_id ?? ''} disabled={!target || Boolean(profiles.error)}
+   onChange={event => run(() => {
+    if (!publicProfiles.some(profile => profile.profile_id === event.target.value)) throw Error('Choose a public node profile.');
+    profiles.select(event.target.value); setNotice('Profile selected for the managed target.');
+   })}>
    <option value="" disabled>Select a network profile</option>
-   {profiles.profiles.map(profile => <option key={profile.profile_id} value={profile.profile_id}>
+   {publicProfiles.map(profile => <option key={profile.profile_id} value={profile.profile_id}>
     {profile.network_name} · {profile.chain_id} · {profile.node_name}
    </option>)}
   </select></label>
-  {profiles.selected && <div className="native-actions">
-   <button type="button" onClick={() => edit(profiles.selected)}>Edit selected profile</button>
-   <button type="button" onClick={() => run(() => { profiles.remove(profiles.selected.profile_id); setNotice('Draft removed from this workspace.'); })}>Remove saved draft</button>
-   {profiles.selected.role === 'rpc_gateway' && <button type="button" onClick={openGatewaySetup}>Open gateway setup</button>}
+  {selectedPublic && <div className="native-actions">
+   {sentryRecoveryEnabled && !isPublicProvisioningProfile(selectedPublic) && openGatewaySetup && <button type="button" onClick={openGatewaySetup}>{selectedPublic.role === 'sentry' ? 'Open Sentry setup' : 'Open gateway setup'}</button>}
+   <button type="button" onClick={() => edit(selectedPublic)}>Edit selected profile</button>
+   <button type="button" onClick={() => run(() => { profiles.remove(selectedPublic.profile_id); setNotice('Draft removed from this workspace.'); })}>Remove saved draft</button>
   </div>}
+  {profiles.selected && !selectedPublic && <p className="small muted">The existing Synergy-operated infrastructure profile is retained. Gateway and Sentry provisioning is managed by Synergy tooling.</p>}
   <label>Import a public profile<input type="file" accept=".json,application/json" onChange={importProfile}/></label>
   <form className="native-grid" onSubmit={event => {
    event.preventDefault();
@@ -165,26 +182,19 @@ export function NetworkProvisioning({profiles, target, openGatewaySetup}) {
   }}>
    {fields.map(([key, label]) => <label key={key}>{label}<input value={draft[key]} onChange={event => change(key, event.target.value)} maxLength={128}/></label>)}
    <label>Managed node role<select value={draft.role} onChange={event => change('role', event.target.value)}>
-    <option value="rpc_gateway">RPC gateway</option>
     <option value="validator">Validator</option>
+    {sentryRecoveryEnabled&&<><option value="rpc_gateway">RPC gateway</option><option value="sentry">Sentry</option></>}
    </select></label>
+   {sentryRecoveryEnabled&&draft.gateway&&<details open><summary>Public Sentry routes</summary>{routingFields.filter(([key])=>Object.hasOwn(draft.gateway,key)).map(([key,label])=><label key={key}>{label}{['sentry_endpoints','allowed_origins'].includes(key)?<textarea rows={3} value={draft.gateway[key]} onChange={event=>change('gateway',{...draft.gateway,[key]:event.target.value})}/>:<input value={draft.gateway[key]} onChange={event=>change('gateway',{...draft.gateway,[key]:event.target.value})} maxLength={253}/>}</label>)}</details>}
+   {sentryRecoveryEnabled&&draft.sentry&&<details open><summary>Sentry routes and VPN authorization</summary>{sentryFields.map(([key,label])=><label key={key}>{label}<input value={draft.sentry[key]} onChange={event=>change('sentry',{...draft.sentry,[key]:event.target.value})} maxLength={128}/></label>)}</details>}
    <details>
     <summary>Signed bootstrap and transport artifacts</summary>
     {signedOriginFiles.map(name => <label key={name}>{name} SHA-256<input value={draft.origin[name]} maxLength={64}
      onChange={event => change('origin', {...draft.origin, [name]: event.target.value})}/></label>)}
    </details>
-   {draft.gateway && <details open>
-    <summary>RPC routing and VPN</summary>
-    <p className="small muted">Synergy JSON-RPC over HTTPS. The gateway relay listens on loopback and connects to the admitted validator over the VPN.</p>
-    <p className="small muted">You can save the draft before VPN approval. Installation requires the approved provider and credential locator digests.</p>
-    {routingFields.map(([key, label]) => <label key={key}>{label}
-     {key === 'allowed_origins'
-      ? <textarea rows={3} value={draft.gateway[key]} onChange={event => change('gateway', {...draft.gateway, [key]: event.target.value})}/>
-      : <input value={draft.gateway[key] ?? ''} onChange={event => change('gateway', {...draft.gateway, [key]: event.target.value})} maxLength={key.endsWith('_sha256') ? 64 : 253}/>}
-    </label>)}
-   </details>}
    <div className="native-actions">
     <button type="submit" disabled={Boolean(profiles.error)}>Save profile draft</button>
+    {sentryRecoveryEnabled&&target&&<button type="button" disabled={Boolean(profiles.error)} onClick={()=>run(()=>{profiles.save(draftProfile(),true);setNotice('Profile saved and selected for the managed target.');})}>Save and use for this target</button>}
     <button type="button" onClick={exportProfile}>Export profile</button>
     <button type="button" onClick={() => {setDraft(emptyDraft()); setError(''); setNotice('');}}>New profile</button>
    </div>

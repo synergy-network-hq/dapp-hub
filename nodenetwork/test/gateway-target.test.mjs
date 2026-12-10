@@ -78,3 +78,20 @@ test('gateway profiles retain the exact configured upstream relay port', () => {
   assert.throws(() => validateNetworkProfile({...profile,gateway:{...profile.gateway,validator_relay_port:port}}));
  }
 });
+
+test('public Sentry profiles carry exact distinct public endpoints and no gateway VPN settings', () => {
+ const profile = {
+  schema:networkProfileSchema, profile_id:'custom-gateway', network_id:'independent-network',
+  network_name:'Independent network', node_name:'gateway-1', chain_id:14002, role:'rpc_gateway',
+  genesis_hash:'a'.repeat(64), origin:Object.fromEntries(signedOriginFiles.map(name=>[name,'b'.repeat(64)])),
+  gateway:{public_hostname:'rpc.example',tls:'required',protocol:'synergy-json-rpc-v1',
+   listen_address:'127.0.0.1:8545',validator_address:'synv1fixture',allowed_origins:[],
+   sentry_endpoints:['1.1.1.1:8551','8.8.8.8:8551']},
+ };
+ assert.deepEqual(validateNetworkProfile(profile), profile);
+ for (const sentry_endpoints of [[],['10.69.1.1:8551'],['100.70.1.2:8551'],
+  ['1.1.1.1:8551','1.1.1.1:8552'],['https://1.1.1.1:8551']]) {
+  assert.throws(()=>validateNetworkProfile({...profile,gateway:{...profile.gateway,sentry_endpoints}}));
+ }
+ assert.throws(()=>validateNetworkProfile({...profile,gateway:{...profile.gateway,vpn_provider_sha256:'c'.repeat(64)}}));
+});

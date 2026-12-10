@@ -28,3 +28,5 @@
 .forge-integration{padding:14px}
 .forge-integration .forge-workspace{grid-template-columns:1fr}
 .forge-integration .forge-editor textarea{min-height:360px}
+
+.forge-ide-brand{display:flex;align-items:center;gap:1rem}.forge-ide-brand img{width:clamp(2.8rem,6vw,4.5rem);height:auto;object-fit:contain}.forge-ide-brand :is(h1,p){margin:0}

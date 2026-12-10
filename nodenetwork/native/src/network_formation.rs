@@ -11,11 +11,18 @@ fn read(path:&Path,max:usize)->Result<Vec<u8>,String>{
  let mut out=Vec::new();std::fs::File::open(path).and_then(|f|f.take(max as u64+1).read_to_end(&mut out)).map_err(|_|"Cannot read public input")?;
  if out.len()>max{return Err("Public input exceeds its bound".into())}Ok(out)
 }
+pub(super) fn require_legacy_formation_chain(chain_id:u64)->Result<(),String>{
+ if chain_id==9969 {
+  return Err("Fresh Testnet Genesis uses authenticated Formation and existing APQE public identities.".into());
+ }
+ Ok(())
+}
 pub fn prepare_inputs(folder:&Path,formation_sha256:&str)->Result<Value,String>{
  if !pin(&json!(formation_sha256)){return Err("Review the independently approved formation first".into())}
  let recipe=String::from_utf8(read(&folder.join("recipe.json"),1024*1024)?).map_err(|_|"Recipe must be UTF-8")?;
  let parsed:Value=serde_json::from_str(&recipe).map_err(|_|"Recipe must be JSON")?;
  if !parsed.is_object()||parsed.get("formation_registrations").is_some(){return Err("The app supplies the five registration references; recipe paths are forbidden".into())}
+ require_legacy_formation_chain(parsed["network"]["chain_id"].as_u64().ok_or("Recipe must identify its exact chain")?)?;
  let mut registrations=Vec::new();let mut addresses=BTreeSet::new();
  for i in 1..=5{let raw=String::from_utf8(read(&folder.join(format!("registration-{i}.json")),128*1024)?).map_err(|_|"Registration must be UTF-8")?;
   let v:Value=serde_json::from_str(&raw).map_err(|_|"Registration must be JSON")?;
@@ -50,5 +57,6 @@ pub fn export(value:&Value,expected:&str)->Result<Vec<(&'static str,Vec<u8>)>,St
 }
 #[cfg(test)]mod tests{
  use super::*;
+ #[test]fn legacy_formation_refuses_testnet_mutations(){assert!(require_legacy_formation_chain(9969).is_err());assert!(require_legacy_formation_chain(99999).is_ok());}
  #[test]fn exports_require_original_bytes_and_exact_review_without_private_fields(){let g="{\"genesis\":1}\n";let a="{}";let root=vec![9u8;1952];let p="a".repeat(64);let mut v=json!({"schema":"nodenetwork-network-formation-export-v1","review_sha256":p,"genesis_sha256":sha(g.as_bytes()),"authority_sha256":sha(a.as_bytes()),"authority_root_sha256":sha(&root),"artifacts":{"genesis.json":g,"authority.json":a,"authority-root.pub":STANDARD.encode(&root)}});let files=export(&v,&p).unwrap();assert_eq!(files[0].1,g.as_bytes());assert!(export(&v,&"b".repeat(64)).is_err());v["artifacts"]["genesis.json"]=json!(g.trim());assert!(export(&v,&p).is_err());v["artifacts"]["private"]=json!("must reject");assert!(export(&v,&p).is_err());}
 }

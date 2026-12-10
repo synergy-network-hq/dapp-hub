@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {controllerOperation} from '../src/nodeNetwork.js';
 import {targetControllerObservation} from '../src/target-observation.js';
+import {checkedTarget} from '../src/operator-workflow.js';
 
 const known = {
  root: '/opt/synergy',
@@ -26,6 +27,19 @@ test('controller status keeps its receipt and preserves false observations', () 
   controllerReportedCommunityEnrollment: false,
  });
  assert.equal(controllerOperation(observed, 'health').available, true);
+});
+
+test('current 109 user capabilities remain bounded without granting an operation',()=>{
+ const operations=[{operation:'health',kind:'read',available:true},...Array.from({length:108},(_,n)=>({operation:`read_${n}`,kind:'read',available:false}))];
+ const target={...known,operations};
+ assert.equal(targetControllerObservation(target).operations.length,109);
+ assert.equal(checkedTarget(target,{root:known.root}),target);
+ assert.equal(controllerOperation(target,'health').available,true);
+ assert.equal(controllerOperation(target,'read_1').available,false);
+ const oversized={...known,operations:Array.from({length:129},(_,n)=>({operation:`read_${n}`,kind:'read',available:true}))};
+ assert.deepEqual(targetControllerObservation(oversized).operations,[]);
+ assert.throws(()=>checkedTarget(oversized,{root:known.root}));
+ assert.equal(controllerOperation(oversized,'read_0').available,false);
 });
 
 test('missing and wrong-root metadata cannot supply capabilities', () => {

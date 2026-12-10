@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "spark",
   "name": "Spark",
-  "desc": "Token/NFT/project creation and launchpad",
+  "desc": "Plan a token or NFT project and prepare its launch.",
   "audience": "Creators",
   "status": "available",
   "publisher": "Synergy Network",

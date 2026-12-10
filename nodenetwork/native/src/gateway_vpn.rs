@@ -3,6 +3,7 @@ use crate::node_controller::Request;
 use serde_json::Value;
 use std::net::IpAddr;
 pub(super) const PROFILE:&str="nodenetwork-controlled-gateway-v1";
+pub(super) const SENTRY_PROFILE:&str="nodenetwork-controlled-sentry-v1";
 // Engineering artifact capacity only: profile pins do not confer provider or
 // network membership approval. A gateway never falls back to the validator pin.
 pub(super) fn provider_pin<'a>(profile:&str,validator:Option<&'a str>,gateway:Option<&'a str>,debug:bool)->Result<&'a str,String>{
@@ -51,8 +52,9 @@ fn tcp(v:&Value)->bool{if !exact(v,&["ip","port"])||relay_port(&v["port"]).is_no
 pub(super) fn validate(r:&Request)->Result<bool,String>{if r.version!=1||r.operation!="gateway_vpn_preflight"||!exact(&r.parameters,&["required_gateway_tcp"])||!tcp(&r.parameters["required_gateway_tcp"]){return Err(ERROR.into())}Ok(false)}
 pub(super) fn selection(policy:&Value,doc:&Value,context:&Value)->Result<Option<Value>,String>{
  let gateway=crate::operator_authorization::require_gateway_initial(doc).is_ok();
- if (policy["profile"]==PROFILE)!=gateway{return Err(ERROR.into())}
- if !gateway{return Ok(None)}
+ let sentry=crate::operator_authorization::require_sentry_initial(doc).is_ok();
+ if (policy["profile"]==PROFILE)!=gateway || (policy["profile"]==SENTRY_PROFILE)!=sentry{return Err(ERROR.into())}
+ if !gateway&&!sentry{return Ok(None)}
  if policy.get("required_peer_ips").is_some()||!tcp(&policy["required_gateway_tcp"])||!exact(&policy["network_binding"],&["network_id","chain_id","formation_sha256"])||["network_id","chain_id","formation_sha256"].iter().any(|k|policy["network_binding"][*k]!=context[*k]){return Err(ERROR.into())}
  Ok(Some(policy["required_gateway_tcp"].clone()))
 }

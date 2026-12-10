@@ -41,7 +41,7 @@ export function GuestHosts({target,disabled,invokeGuest,invokeConfigureGuest,onS
    setObserved(result);
    // Status permits inspection, not an automatic replay. An uncertain mutation
    // remains fenced until the native journal establishes its verified outcome.
-   if(mutation||(operation==='status'&&uncertain==='create'&&result.phase==='created')||(operation==='status'&&uncertain==='resume'&&(result.resume_verified===true||result.stop_verified===true&&result.stopped_resume_request_sha256===result.resume_request_sha256)))setUncertain('');
+   if(mutation||(operation==='status'&&uncertain==='remove'&&result.removed===true&&result.removal_verified===true)||(operation==='status'&&uncertain==='create'&&result.phase==='created')||(operation==='status'&&uncertain==='resume'&&(result.resume_verified===true||result.stop_verified===true&&result.stopped_resume_request_sha256===result.resume_request_sha256)))setUncertain('');
   }catch(failure){if(mounted.current&&generation.current===epoch){setError(failure?.message||'Guest outcome unavailable. Read status before proceeding.');if(mutation)setUncertain(operation);}}
   finally{locked.current=false;if(mounted.current)setPending('');}
  }

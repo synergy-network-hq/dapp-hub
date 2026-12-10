@@ -32,3 +32,17 @@ test('engineering continuation capability needs both native target and exact dec
  assert.equal(workflowGate({...base,state:{installed:true,engineeringContinuation:true,operations:[{...row,engineeringContinuation:false}]}}).available,false);
  assert.equal(workflowGate({...base,state:{installed:true,engineeringContinuation:true,operations:[row,row]}}).available,false);
 });
+
+test('clean Testnet setup does not offer legacy Formation mutations and preserves original readback',()=>{
+ const target={kind:'remote',host:'disposable.example',root:'/opt/synergy'};
+ const state={installed:true,operations:[
+  {operation:'network_formation_prepare',kind:'mutation',available:true},
+  {operation:'network_formation_sign',kind:'mutation',available:true},
+  {operation:'network_formation_status',kind:'read',available:true},
+ ]};
+ const selected={target,state,permitted:true,form:{chain_id:'9969'},formationRecord:{pending:true}};
+ assert.equal(workflowGate({...selected,operation:'network_formation_prepare'}).available,false);
+ assert.equal(workflowGate({...selected,operation:'network_formation_status'}).available,true);
+ const review9969={...review,chain_id:'9969',target:JSON.stringify(target)};
+ assert.equal(workflowGate({...selected,form:{},operation:'network_formation_sign',networkReview:review9969}).available,false);
+});

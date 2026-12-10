@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "logs",
   "name": "Logs",
-  "desc": "Centralized node/development/system log viewer",
+  "desc": "Read activity logs from apps, nodes and developer tools.",
   "audience": "Developers / Operators",
   "status": "coming-soon",
   "publisher": "Synergy Network",

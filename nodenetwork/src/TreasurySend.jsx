@@ -27,7 +27,7 @@ export function TreasurySend({target,disabled}){
  const blocked=disabled||!!pending;
  return <Card title="Ordinary engineering test transfer">
   <p>Use the funded ordinary syna treasury on its formation coordinator after the validator has finalized account state. Encryption authority is verified from signed formation Genesis and its authenticated autonomous epoch lineage. Missing lineage fails closed. This is not a protected SynW account or rewards activation.</p>
-  <label>Ordinary recipient<input value={receiver} disabled={blocked} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={e=>edit(setReceiver,e.target.value)}/></label>
+  <label>Native recipient<input value={receiver} disabled={blocked} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={e=>edit(setReceiver,e.target.value)}/></label>
   <label>Test amount (integer nWei)<input value={amount} disabled={blocked} inputMode="numeric" onChange={e=>edit(setAmount,e.target.value)}/></label>
   <div className="button-row"><button disabled={blocked} onClick={()=>perform('quote')}>Read authenticated treasury quote</button><button disabled={blocked||!quote} onClick={()=>perform('prepare')}>Review and prepare encrypted intent</button></div>
   {quote&&<Detail data={quote}/>}

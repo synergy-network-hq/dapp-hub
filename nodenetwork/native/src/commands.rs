@@ -277,6 +277,29 @@ pub async fn portal_nodenetwork_review_master(window:tauri::WebviewWindow)->Resu
  }).await.map_err(|_|"Master inspection did not finish.")?
 }
 
+pub async fn review_standalone_validator_identity(
+    window: tauri::WebviewWindow,
+    verify: fn(&Path) -> Result<Value, String>,
+) -> Result<Option<Value>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    main_only(&window)?;
+    static PICKER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _picker = PICKER.try_lock().map_err(|_| "A validator public file review is already open.")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(file) = window.dialog().file().set_parent(&window)
+            .set_title("Select the APQE validator public identity (.pub.json)")
+            .add_filter("APQE validator public identity", &["json"]).blocking_pick_file() else {
+            return Ok(None);
+        };
+        let path = file.into_path().map_err(|_| "Select a local .pub.json file.")?;
+        if !path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with(".pub.json")) {
+            return Err("Select an APQE validator .pub.json file.".into());
+        }
+        verify(&path).map(Some)
+    }).await.map_err(|_| "Validator public file review did not finish.")?
+}
+
 fn pick_operator_public_key(window:&tauri::WebviewWindow)->Result<Option<PathBuf>,String>{
  use tauri_plugin_dialog::DialogExt;
  let Some(key)=window.dialog().file().set_parent(window).set_title("Select the operator SSH public key (.pub)")
@@ -365,15 +388,50 @@ where Read:Future<Output=Result<Value,String>>,Stage:Future<Output=Result<Value,
  outcome
 }
 #[tauri::command]
-pub async fn portal_nodenetwork_controller(window:tauri::WebviewWindow,app:tauri::AppHandle,target:node_controller::Target,request:node_controller::Request)->Result<Value,String>{
+pub async fn portal_nodenetwork_controller(window:tauri::WebviewWindow,app:tauri::AppHandle,target:node_controller::Target,mut request:node_controller::Request)->Result<Value,String>{
+ if target.host.as_deref()==Some("167.86.83.83") || target.host.as_deref()==Some("synergy-devrpc") { return Err("Internal Synergy Gateway is outside user NodeNetwork".into()); }
  use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
  main_only(&window)?;
  target.validate()?;
+ if request.operation=="repair_controller_ssh" {
+  if request.version!=1{return Err("Unsupported SSH repair request".into())}
+  let result=node_bootstrap::repair_controller_ssh(window,app,target,request.parameters).await?;
+  return Ok(serde_json::json!({"version":1,"ok":true,"result":result}));
+ }
+ if request.operation=="sentry_access" {
+  if request.version!=1 || !crate::gateway_admission::exact(&request.parameters,&[]){
+   return Err("Choose an exact native Sentry VPN review.".into());
+  }
+  let receipt=crate::sentry_vpn_access::configure(window,app,target).await?;
+  return Ok(serde_json::json!({"version":1,"ok":true,"result":receipt}));
+ }
+ let sentry_targets=crate::rpc_deployment::remove_sentry_selection(&mut request,&target)?;
  if request.operation.starts_with("treasury_send_"){return Err("Use the dedicated native ordinary treasury review and one-use dispatch route".into())}
  if matches!(request.operation.as_str(),"treasury_prepare"|"treasury_export"|"treasury_preflight"|"commissioning_observation"|"genesis_stage"|"genesis_stage_preflight"|"network_formation_prepare"|"network_formation_export"|"vpn_enroll"|"vpn_bind"|"vpn_retire"|"vpn_cancel_unused"|"vpn_unused_preflight"|"network_transport_prepare"|"network_transport_sign"|"network_transport_export"|"guest_preflight"|"guest_boot_diagnostics"|"guest_status"|"guest_create"|"guest_stop"|"guest_resume"|"guest_remove"){
   return Err("Use the native signed Genesis folder review.".into());
  }
  let mutation=request.validate()?;
+ if request.operation=="gateway_start_not_applied" {
+  let dir=node_controller::control_directory(&app.path().home_dir().map_err(|_|"Operator home unavailable")?)?;
+  let base=app.path().app_local_data_dir().map_err(|_|"Portal journal unavailable")?;
+  let identity=target.journal_identity();
+  let _lock=crate::authorization_lifecycle::continuation_lock(&base,&target)?;
+  let original=request_journal::gateway_start_observation(&base,&identity)?;
+  let (operator,context,host_pin,_)=crate::authorization_lifecycle::update_context(&base,&target,&dir).await?;
+  let known_hosts=host_pin.ok_or("The gateway's independently pinned SSH identity is required.")?;
+  let proof=node_bootstrap::observe_gateway_start(&target,&operator,&dir,&known_hosts,&serde_json::json!({
+   "request_sha256":request_journal::gateway_start_digest(),
+   "manifest_sha256":context["selection"]["manifest_sha256"],
+   "initial_sha256":context["initial_sha256"], "authorization_sha256":context["parent_sha256"],
+   "challenge":original.challenge(),
+  })).await?;
+  request_journal::record_gateway_start_absence(&base,&identity,original)?;
+  return Ok(serde_json::json!({"version":1,"ok":true,"result":proof}));
+ }
+ if matches!(request.operation.as_str(), "legacy_sentry_plan" | "legacy_sentry_stop" | "legacy_sentry_retire") {
+  let directory=node_controller::control_directory(&app.path().home_dir().map_err(|_|"Operator home unavailable")?)?;
+  return crate::chain1266_relocation::run_sentry_conversion(&window, &target, &directory, &request.operation).await;
+ }
  if matches!(request.operation.as_str(), "chain1266_relocate" | "chain1266_relocation_status" | "chain1266_relocate_records" | "chain1266_relocation_records_status") {
   let directory=node_controller::control_directory(&app.path().home_dir().map_err(|_|"Operator home unavailable")?)?;
   return crate::chain1266_relocation::run(&window, &target, &directory, mutation, request.operation.contains("records")).await;
@@ -447,6 +505,20 @@ pub async fn portal_nodenetwork_controller(window:tauri::WebviewWindow,app:tauri
   let reply=controller(&app,target.clone(),crate::gateway_target::query(&request),&directory).await?;
   Some(crate::gateway_target::reviewed_mutation(&request,&reply)?)
  }else{None};
+ let managed_rpc_query=crate::rpc_deployment::review_query(&request);
+ let managed_rpc_review=if let Some(query)=&managed_rpc_query{
+  let dir=node_controller::control_directory(&app.path().home_dir().map_err(|_|"Operator home unavailable")?)?;
+  let response=controller(&app,target.clone(),query.clone(),&dir).await?;
+  let reviewed=crate::rpc_deployment::reviewed(&request,&response)?;
+  if !sentry_targets.is_empty(){
+   let mut observed=Vec::with_capacity(2);
+   for sentry in &sentry_targets{
+    observed.push(controller(&app,sentry.clone(),crate::rpc_deployment::sentry_status_request(),&dir).await?);
+   }
+   crate::rpc_deployment::verify_sentries(&reviewed,&observed)?;
+  }
+  Some(reviewed)
+ }else{None};
 
  let mut genesis_review=None;
  if request.operation=="network_formation_sign" {
@@ -454,11 +526,21 @@ pub async fn portal_nodenetwork_controller(window:tauri::WebviewWindow,app:tauri
   let current=controller(&app,target.clone(),node_controller::Request{version:1,operation:"network_formation_status".into(),parameters:serde_json::json!({})},&dir).await?;
   let reviewed=crate::network_formation::review(&current["result"])?;
   if current["ok"]!=true||reviewed["signed"]!=false||reviewed["review_sha256"]!=request.parameters["review_sha256"]{return Err("The exact unsigned Genesis review changed; inspect before signing".into())}
+  crate::network_formation::require_legacy_formation_chain(reviewed["chain_id"].as_str().and_then(|chain|chain.parse().ok()).ok_or("Formation review has no exact chain")?)?;
   genesis_review=Some(reviewed);
  }
+ let r1_creation=if request.operation=="r1_identity_generate"{Some(request.parameters.clone())}
+ else if matches!(request.operation.as_str(),"r1_identity_prove"|"r1_identity_rebind"){Some(crate::r1_identity_proof::creation(&request)?.clone())}else{None};
+ let r1_review=if let Some(parameters)=r1_creation{
+  let dir=node_controller::control_directory(&app.path().home_dir().map_err(|_|"Operator home unavailable")?)?;
+  let preview=node_controller::Request{version:1,operation:"r1_identity_preview".into(),parameters};
+  let reply=controller(&app,target.clone(),preview.clone(),&dir).await?;
+  Some(crate::r1_identity_creation::reply(&preview,&reply).map_err(String::from)?)
+ }else{None};
+
  if mutation {
   let title=format!("Authorize NodeNetwork {}",request.operation);
-  let parameters=if gateway_review.is_some(){serde_json::json!({"reviewed_public_scope":gateway_review})}else if gateway_target_review.is_some(){serde_json::json!({"reviewed_public_scope":gateway_target_review})}else{request.parameters.clone()};
+  let parameters=if let Some(review)=&r1_review{serde_json::json!({"reviewed_public_scope":review["result"]})}else if gateway_review.is_some(){serde_json::json!({"reviewed_public_scope":gateway_review})}else if gateway_target_review.is_some(){serde_json::json!({"reviewed_public_scope":gateway_target_review})}else if let Some(reviewed)=&managed_rpc_review{serde_json::json!({"reviewed_public_scope":reviewed})}else if request.operation.starts_with("validator_admission_"){crate::validator_admission::summary(&request)}else{request.parameters.clone()};
   let message=format!("Target: {}\nRoot: /opt/synergy\nOperation: {}\nParameters: {}\nExact request approval ID: {}\n\nThis action changes the selected target. A separate matching host grant is required. In an independently approved debug formation, this confirmation can stage a short-lived exact continuation for the same target/master/network; production remains denied. Uninstall destroys the node, keys and signing-safety state. No action is retried automatically.",target.label(),request.operation,parameters,request.approval_id());
   let message=if gateway_review.is_some(){format!("{message}\n\nENGINEERING GATEWAY ADMISSION ONLY. Approve only this exact additional issuer purpose, public gateway enrollment and signed network origin. Preparation stages the fixed public purpose approval; signing is a separate action using role-bound issuer custody. This does not commission or start a gateway, expose validator RPC, migrate Wallet trust, or approve production. If the reply is lost, reconcile this exact request ID; never regrant blindly.")}else{message};
   let message=if gateway_target_review.is_some(){format!("{message}\n\nENGINEERING GATEWAY TARGET ONLY. Fresh custody is generated only on this selected target; no private material is imported or exported. Commissioning verifies the exact public admission, configuration and target custody. Services remain stopped, boot disabled and public RPC closed. This does not sign an admission, change Wallet trust or approve production. Reconcile the original request if its response is lost; never regenerate blindly.")}else{message};
@@ -476,7 +558,7 @@ pub async fn portal_nodenetwork_controller(window:tauri::WebviewWindow,app:tauri
  let target_for_eligibility=target.clone();
  let target_identity=target.journal_identity();
  let resume_base=app.path().app_local_data_dir().map_err(|_|"Portal journal unavailable")?;
- let _resume_transaction=if matches!(operation.as_str(),"vpn_resume"|"vpn_resume_status"|"boot_policy"|"boot_policy_status"|"commission"|"gateway_install"|"gateway_install_status")||operation.starts_with("gateway_admission_")||operation.starts_with("gateway_target_"){Some(crate::authorization_lifecycle::continuation_lock(&resume_base,&target)?)}else{None};
+ let _resume_transaction=if matches!(operation.as_str(),"r1_identity_generate"|"r1_identity_prove"|"r1_identity_rebind"|"r1_identity_status"|"vpn_resume"|"vpn_resume_status"|"boot_policy"|"boot_policy_status"|"commission"|"register"|"gateway_install"|"gateway_install_status")||operation.starts_with("gateway_admission_")||operation.starts_with("gateway_target_")||managed_rpc_review.is_some(){Some(crate::authorization_lifecycle::continuation_lock(&resume_base,&target)?)}else{None};
  if let Some(reviewed)=&gateway_review{
   request_journal::require_resumable_scope(&resume_base,&target_identity)?;
   let reply=controller(&app,target.clone(),gateway_query(&request),&directory).await?;
@@ -487,15 +569,43 @@ pub async fn portal_nodenetwork_controller(window:tauri::WebviewWindow,app:tauri
   let reply=controller(&app,target.clone(),crate::gateway_target::query(&request),&directory).await?;
   if &crate::gateway_target::reviewed_mutation(&request,&reply)?!=reviewed{return Err("Gateway target scope changed after review; no grant or mutation was sent".into())}
   crate::authorization_lifecycle::gateway_target_grant_locked(&resume_base,&target,&request,&directory,_resume_transaction.as_ref().ok_or("Gateway target transaction unavailable")?).await?;
- }else if matches!(operation.as_str(),"vpn_resume"|"boot_policy"|"commission"){
+ }else if let (Some(reviewed),Some(query))=(&managed_rpc_review,&managed_rpc_query){
+  request_journal::require_resumable_scope(&resume_base,&target_identity)?;
+  let reply=controller(&app,target.clone(),query.clone(),&directory).await?;
+  if &crate::rpc_deployment::reviewed(&request,&reply)?!=reviewed{return Err("The authenticated RPC scope changed during review.".into())}
+  if !sentry_targets.is_empty(){
+   let mut observed=Vec::with_capacity(2);
+   for sentry in &sentry_targets{
+    observed.push(controller(&app,sentry.clone(),crate::rpc_deployment::sentry_status_request(),&directory).await?);
+   }
+   crate::rpc_deployment::verify_sentries(reviewed,&observed)?;
+  }
+  if operation!="sentry_install"{
+   crate::authorization_lifecycle::grant_locked(&resume_base,&target,&request,&directory,None,_resume_transaction.as_ref().ok_or("RPC deployment transaction unavailable")?).await?;
+  }
+ }else if matches!(operation.as_str(),"vpn_resume"|"boot_policy"|"commission"|"register"){
   request_journal::require_resumable_scope(&resume_base,&target_identity)?;
   crate::authorization_lifecycle::grant_locked(&resume_base,&target,&request,&directory,None,_resume_transaction.as_ref().ok_or("Service-policy transaction unavailable")?).await?;
  }else if mutation{exact_continuation(&app,&target,&request,&directory,None).await?;}
  let dispatch=if mutation {Some(request_journal::Dispatch::begin(&app.path().app_local_data_dir().map_err(|_|"Portal local data directory is unavailable; no mutation was sent.")?,&target_identity,&operation,&request.canonical())?)} else {None};
  let dispatched_request=request.clone();
- let result=controller(&app,target,request,&directory).await.and_then(|reply|node_controller::mutation_acknowledgement(&dispatched_request,reply)).and_then(|reply|if operation=="uninstall"{crate::authorization_lifecycle::verify_removal(&target_for_eligibility,reply)}else{Ok(reply)});
+ let result=controller(&app,target,request,&directory).await
+  .and_then(|reply|node_controller::mutation_acknowledgement_for_target(&target_for_eligibility,&dispatched_request,reply))
+  .and_then(|reply|crate::validator_admission::acknowledged(&dispatched_request,reply))
+  .and_then(|reply|crate::rpc_deployment::acknowledged(&dispatched_request,reply))
+  .and_then(|reply|if operation=="uninstall"{crate::authorization_lifecycle::verify_removal(&target_for_eligibility,reply)}else{Ok(reply)});
  if let Some(dispatch)=dispatch {dispatch.finish(&result).map_err(|_|"Controller outcome could not be saved to the local journal. Inspect the target before further changes; no automatic retry occurred.")?;}
  let mut result=result?;
+ if result["ok"]==true&&!result["result"].is_null(){
+  if let Some(original_operation)=crate::r1_identity_proof::observed_operation(&operation){
+   request_journal::reconcile_verified(&resume_base,&target_identity,original_operation,
+    dispatched_request.parameters["original_request_sha256"].as_str().ok_or("Missing original identity request")?)?;
+  }
+ }
+ if operation=="r1_identity_status"&&result["ok"]==true&&result["result"]["stage"]=="sealed_pending"{
+  request_journal::reconcile_verified(&resume_base,&target_identity,"r1_identity_generate",
+   dispatched_request.parameters["original_request_sha256"].as_str().ok_or("Missing original R1 request")?)?;
+ }
  if operation.starts_with("gateway_target_")&&result["ok"]==true{
   result["result"]=match operation.as_str(){
    "gateway_target_commission_preflight"=>crate::gateway_target::commission_preflight(&dispatched_request,&result["result"])?,
@@ -519,6 +629,10 @@ pub async fn portal_nodenetwork_controller(window:tauri::WebviewWindow,app:tauri
   }}
  }
  if result["ok"]==true {
+  if let Some(digest)=crate::validator_admission::reconciled(&dispatched_request,&result){request_journal::reconcile_verified(&resume_base,&target_identity,"validator_admission_prepare",&digest)?;}
+  if let Some((mutation,digest))=crate::rpc_deployment::reconciled(&operation,&dispatched_request,&result["result"]){
+   request_journal::reconcile_verified(&resume_base,&target_identity,mutation,&digest)?;
+  }
   if operation=="target"&&crate::authorization_lifecycle::eligible(&app.path().app_local_data_dir().map_err(|_|"Portal app state unavailable")?,&target_for_eligibility,&directory).await?{
    result["result"]["engineeringContinuation"]=serde_json::json!(true);
    if let Some(operations)=result["result"]["operations"].as_array_mut(){for row in operations{if row["kind"]=="mutation"&&row["blocker"]=="Operation has not passed host qualification"{row["engineeringContinuation"]=serde_json::json!(true);}}}
@@ -692,16 +806,17 @@ where Fut:Future<Output=Result<Value,String>> {
 }
 #[tauri::command]
 pub async fn portal_nodenetwork_bootstrap(window:tauri::WebviewWindow,app:tauri::AppHandle,target:node_controller::Target,operator:String,parameters:Value,network_profile:Option<Value>)->Result<Option<Value>,String>{
+ if target.host.as_deref()==Some("167.86.83.83") || target.host.as_deref()==Some("synergy-devrpc") || network_profile.as_ref().and_then(|p|p["role"].as_str()).is_some_and(|r|matches!(r,"rpc_gateway"|"sentry")) { return Err("Internal infrastructure is outside user NodeNetwork".into()); }
  use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
  main_only(&window)?;target.validate()?;node_bootstrap::validate_operator(&operator)?;
  if target.kind=="local"&&!cfg!(all(target_os="linux",target_arch="x86_64")){return Err("Local bootstrap requires Linux x86_64; select a remote headless target.".into());}
  node_controller::Request{version:1,operation:"install_preflight".into(),parameters:parameters.clone()}.validate()?;
  if let Some(profile)=&network_profile {
   if !cfg!(debug_assertions)||target.kind!="remote"||target.guest.is_some()
-   ||profile["schema"]!="synergy-network-provisioning-v1"||profile["role"]!="rpc_gateway"
+   ||profile["schema"]!="synergy-network-provisioning-v1"||!matches!(profile["role"].as_str(),Some("rpc_gateway"|"sentry"))
    ||!profile["profile_id"].as_str().is_some_and(node_controller::validator_network_id)
    ||!["network_id","chain_id","node_name"].iter().all(|key|profile[*key]==parameters[*key]){
-   return Err("Choose an exact gateway profile for the physical target".into());
+   return Err("Choose an exact supported network profile for the physical target".into());
   }
  }
  let view=window.clone();let fields=parameters.clone();
@@ -849,12 +964,17 @@ pub async fn portal_nodenetwork_stage_authorization(window:tauri::WebviewWindow,
  let review_directory=directory.clone();
  let repair_controller=recover_gateway_controller.unwrap_or(false);
  let selected=tauri::async_runtime::spawn_blocking(move||{
-  let Some(file)=view.dialog().file().set_parent(&view).set_title("Select the independently approved engineering authorization.json").add_filter("Engineering authorization",&["json"]).blocking_pick_file() else{return Ok(None)};
+  let Some(file)=view.dialog().file().set_parent(&view).set_title("Select the native authorization.json").add_filter("Engineering authorization",&["json"]).blocking_pick_file() else{return Ok(None)};
   let path=file.into_path().map_err(|_|"Select a local authorization document")?;
   crate::operator_authorization::prepare(&path,&selected_target,network_profile.as_ref(),&review_directory,repair_controller).map(Some)
  }).await.map_err(|_|"Authorization inspection did not finish")??;
- let Some(prepared)=selected else{return Ok(None)};
+ let Some(mut prepared)=selected else{return Ok(None)};
  let base=app.path().app_local_data_dir().map_err(|_|"Portal journal unavailable")?;
+ let r1=prepared.r1_acceptance_sha256.is_some();
+ let r1_target=target.clone();
+ let _r1_transaction=if r1{
+  Some(crate::authorization_lifecycle::prepare_r1_stage(&base,&target,&operator,&mut prepared,&directory).await?)
+ }else{None};
  let initial_request=node_controller::Request{version:1,operation:"authorization_stage".into(),parameters:serde_json::json!({"authorization_sha256":prepared.sha256})};
  if repair_controller {
   let install=prepared.summary["requests"][0]["request_sha256"].as_str().ok_or("The original gateway installation request is missing")?;
@@ -867,7 +987,9 @@ pub async fn portal_nodenetwork_stage_authorization(window:tauri::WebviewWindow,
   &base,&target.journal_identity(),"authorization_stage",|receipt|Ok(receipt["request_sha256"]==initial_request.approval_id()),
  ).unwrap_or(false);
  let summary=prepared.summary.clone();
- let (title,button,scope)=if repair_controller {
+ let (title,button,scope)=if r1 {
+  ("Authorize R1 validator key creation","Stage exact R1 creation scope", "Stage only the reviewed network-bound public inputs and one-use creation requests for the installed user validator. The independently approved release acceptance and actual NIC/Genesis verification are required before a grant is issued.")
+ }else if repair_controller {
   ("Repair the installed gateway controller","Verify and repair managed controller", "Verify the installed gateway and its consumed installation grant. Restore the managed controller from the authenticated master.")
  }else if prepare_stage {
   ("Prepare the existing gateway stage","Verify and prepare staged gateway", "Verify the current authorization, unused installation grant, and package. Set owner-only execute permission on the authenticated staged binaries.")
@@ -877,7 +999,8 @@ pub async fn portal_nodenetwork_stage_authorization(window:tauri::WebviewWindow,
  let message=format!("Target: {}\nAdministrative account: {}\nExact authorization SHA-256: {}\n\nReviewed public scope: {}\n\n{}\nNothing is automatically retried.",target.label(),operator,prepared.sha256,summary,scope);
  let confirmed=tauri::async_runtime::spawn_blocking(move||window.dialog().message(message).parent(&window).title(title).buttons(MessageDialogButtons::OkCancelCustom(button.into(),"Cancel".into())).blocking_show()).await.map_err(|_|"Authorization confirmation did not finish")?;
  if !confirmed{return Ok(None)};
- crate::authorization_lifecycle::remember(&base,&target,&operator,&prepared)?;
+ if r1{crate::authorization_lifecycle::remember_r1_stage(&base,&target,&operator,&prepared)?;}
+ else{crate::authorization_lifecycle::remember(&base,&target,&operator,&prepared)?;}
  // Verified mode preparation is idempotent and leaves the original grant
  // unchanged. Inspecting the target can reconcile an interrupted preparation.
  let dispatch=if prepare_stage||repair_controller {None}else{Some(request_journal::Dispatch::begin(
@@ -898,6 +1021,11 @@ pub async fn portal_nodenetwork_stage_authorization(window:tauri::WebviewWindow,
  });
  if let Some(dispatch)=dispatch {
   dispatch.finish(&result).map_err(|_|"Authorization outcome could not be journaled; inspect the target and do not resend")?;
+ }
+ if r1{
+  if let Ok(reply)=&result{
+   crate::authorization_lifecycle::finish_r1_stage(&base,&r1_target,summary["sha256"].as_str().ok_or("Missing exact R1 stage digest")?,reply)?;
+  }
  }
  result.map(Some)
 }
@@ -1010,8 +1138,8 @@ pub async fn portal_nodenetwork_stage_update(window:tauri::WebviewWindow,app:tau
 #[tauri::command]
 pub async fn portal_nodenetwork_vpn(window:tauri::WebviewWindow,app:tauri::AppHandle,target:crate::node_controller::Target,operation:String)->Result<Option<Value>,String>{
  use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};main_only(&window)?;target.validate()?;
- if operation=="gateway_access" { return crate::gateway_access::configure(window,app,target).await; }
- if !cfg!(debug_assertions)||!matches!(operation.as_str(),"enroll"|"reconcile"|"revoke"|"retire"|"cancel_unused"){return Err("This native build has no approved VPN workflow".into())}
+ if operation=="gateway_access" { return Err("RPC gateways cannot join the validator VPN. Configure authenticated public Sentry upstreams.".into()); }
+ if !cfg!(debug_assertions)||!matches!(operation.as_str(),"enroll"|"reconcile"|"revoke"|"retire"|"cancel_unused"|"inspect"|"renew"|"renew_status"|"renew_inspect"|"renew_cancel_unused"){return Err("This native build has no approved VPN workflow".into())}
  let select=window.clone();
  let picked=tauri::async_runtime::spawn_blocking(move||{
   let Some(folder)=select.dialog().file().set_parent(&select).set_title("Choose independently approved VPN provider folder").blocking_pick_folder()else{return Ok(None)};
@@ -1023,8 +1151,13 @@ pub async fn portal_nodenetwork_vpn(window:tauri::WebviewWindow,app:tauri::AppHa
  let Some((folder,credential))=picked else{return Ok(None)};
  let base=app.path().app_local_data_dir().map_err(|_|"Native app state unavailable")?;
  let control=crate::node_controller::control_directory(&app.path().home_dir().map_err(|_|"Operator home unavailable")?)?;
- let prepared=crate::vpn_enrollment::prepare(&base,&target,&control,&folder,&credential).await?;
+ let prepared=crate::vpn_enrollment::prepare(&base,&target,&control,&folder,&credential,&operation).await?;
  let effect=match operation.as_str(){
+  "renew"=>"Restore authorization only for this existing validator and its original WireGuard private key. Independently prove the old peer is absent; issue one persistent single-use provider credential, authenticate a new public binding and revoke the consumed setup key. The provider may assign a new overlay IP; the native owner signs only this validator’s derived routing update using existing custody. Validator keys, Genesis and chain state are preserved; validator start remains separate.",
+  "renew_status"=>"Reconcile only the original same-key authorization refresh. Never issue another credential or repeat its login request.",
+  "renew_inspect"=>"Read only the original unused same-key renewal: authenticate host non-dispatch and unchanged private identity, then GET the exact account/key and zero-use/peer-absence state. No key or host state changes.",
+  "renew_cancel_unused"=>"Cancel only the original issued renewal key after fresh authenticated host non-dispatch and exact provider zero-use/peer absence. Persist the one DELETE fence before dispatch; uncertain deletion is checked without repeating DELETE. Preserve original receipts and validator/WireGuard identity. This issues no new key. A separate Restore action can reserve only one fresh key after terminal cancellation.",
+  "inspect"=>"Read-only GET requests verify the original account and bound peer. No setup key, peer, target file or authorization is changed.",
   "enroll"=>"This issues one single-use setup key. Reconcile an uncertain outcome before retrying.",
   "cancel_unused"=>"This deletes only the original setup key after verifying it was unused and no corresponding peer exists. It issues no key.",
   "reconcile"=>"This reconciles the original enrollment and issues no key.",
@@ -2853,4 +2986,62 @@ mod tests {
   assert!(!history.to_string().contains("fixture-formation"));
   std::fs::remove_dir_all(journal).unwrap();
  }
+}
+
+#[tauri::command]
+pub async fn portal_nodenetwork_observe_upgrade(window:tauri::WebviewWindow,app:tauri::AppHandle,target:node_controller::Target,release_id:String,manifest_sha256:String,complete:bool)->Result<Option<Value>,String>{
+ use tauri_plugin_dialog::DialogExt;
+ main_only(&window)?;target.validate()?;
+ if !cfg!(debug_assertions){return Err("Exact engineering upgrade observation unavailable in production".into())}
+ let request=node_controller::Request{version:1,operation:"upgrade".into(),parameters:serde_json::json!({"release_id":release_id,"manifest_sha256":manifest_sha256})};request.validate()?;
+ let base=app.path().app_local_data_dir().map_err(|_|"Native app data unavailable")?;
+ let control=node_controller::control_directory(&app.path().home_dir().map_err(|_|"Operator home unavailable")?)?;
+ let records=request_journal::inspect(&base)?;let scope=request_journal::scoped_digest(&base,&target.journal_identity())?;
+ let record=records["records"].as_array().and_then(|rows|rows.iter().find(|r|r["target_digest"]==scope&&r["operation"]=="upgrade"&&r["request_digest"]==request.approval_id()&&(r["state"]=="uncertain"||!complete&&r["state"]=="verified_target_outcome"))).ok_or("No exact original upgrade on this target")?;
+ let id=record["id"].as_str().ok_or("Original upgrade identity unavailable")?;
+ let ticket=if complete{Some(request_journal::upgrade_not_applied_ticket(&base,&target.journal_identity(),id,&request.canonical())?)}else{None};
+ let mut challenge=if let Some(ref ticket)=ticket{ticket.challenge()}else{use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(format!("{}:{}:{:?}",id,request.approval_id(),std::time::SystemTime::now()).as_bytes()))};
+ let picker=window.clone();let folder=tauri::async_runtime::spawn_blocking(move||picker.dialog().file().set_parent(&picker).set_title("Select exact approved master for read-only upgrade reconciliation").blocking_pick_folder()).await.map_err(|_|"Upgrade verifier selection interrupted")?;
+ let Some(folder)=folder else{return Ok(None)};
+ let verifier=node_bootstrap::upgrade_verifier(&folder.into_path().map_err(|_|"Select local authenticated master")?)?;
+ if verifier["verifier_sha256"]!=request.parameters["manifest_sha256"]{return Err("Verifier differs from original upgrade request".into())}
+ let(operator,context,pin,adoption)=crate::authorization_lifecycle::update_context(&base,&target,&control).await?;
+ let read_ticket=if !complete{request_journal::read_only_upgrade_completion_ticket(&base,&target.journal_identity(),id,&request.canonical())?}else{None};
+ if let Some(ref ticket)=read_ticket{challenge=ticket.challenge().to_owned();}
+ let wire=serde_json::json!({"context":context,"adoption":adoption,"request":request.canonical(),"challenge":challenge,"manifest_json":verifier["verifier_manifest_json"],"complete":complete});
+ if complete {
+  use tauri_plugin_dialog::MessageDialogButtons;
+  let prompt=window.clone();let message=format!("CONTINUE ONLY THE ORIGINAL MANAGED UPGRADE\nTarget: {}\nOriginal request: {}\nExact manifest: {}\n\nFreshly prove the pending original transition, all39 new package hashes and the complete structural extras set. Remove only the three empty OLD package directories lib/guest-tools/bin, lib/guest-tools/lib and lib/guest-tools using rmdir. Resume the existing sealed lifecycle with the SAME original staged package. No new request/grant, identity, configuration or service start. Preserve custody and chain state. Only actual exact completion and full conformance can reconcile the original journal.",target.label(),request.approval_id(),request.parameters["manifest_sha256"]);
+  let accepted=tauri::async_runtime::spawn_blocking(move||prompt.dialog().message(message).parent(&prompt).title("Continue exact original software upgrade").buttons(MessageDialogButtons::OkCancelCustom("Continue original upgrade".into(),"Cancel".into())).blocking_show()).await.map_err(|_|"Upgrade continuation confirmation interrupted")?;
+  if !accepted{return Ok(None)}
+ }
+ let proof=node_bootstrap::observe_upgrade(&target,&operator,&control,pin.as_deref(),wire).await?;
+ if complete {request_journal::verify_upgrade_completed(&base,&target.journal_identity(),&request.canonical(),ticket.ok_or("Exact original upgrade continuation ticket unavailable")?,&proof)?;}
+ else if proof["exact_completion"]==true&&proof["upgrade_completed_verified"]==true{
+  if let Some(ticket)=read_ticket{request_journal::verify_read_only_upgrade_completed(&base,&target.journal_identity(),&request.canonical(),ticket,&proof)?;}
+ }
+ Ok(Some(proof))
+}
+
+/// The public proof plan is parsed entirely natively: JSON u64 never passes
+/// through JavaScript Number. Actual signing remains the existing controller's
+/// exact expiring grant, protected receipt, native confirmation and journal.
+#[tauri::command]
+pub async fn portal_nodenetwork_identity_proof(window:tauri::WebviewWindow,app:tauri::AppHandle,target:node_controller::Target,operation:String)->Result<Option<Value>,String>{
+ use tauri_plugin_dialog::DialogExt;
+ main_only(&window)?;target.validate()?;
+ let observation=crate::r1_identity_proof::observed_operation(&operation);
+ if !matches!(operation.as_str(),"r1_identity_prove"|"r1_identity_rebind")&&observation.is_none(){return Err("Select one supported native identity operation".into())}
+ let view=window.clone();let op=observation.unwrap_or(&operation).to_owned();
+ let selected=tauri::async_runtime::spawn_blocking(move||{
+  let Some(file)=view.dialog().file().set_parent(&view).set_title("Select the original public validator proof plan").add_filter("Public identity plan",&["json"]).blocking_pick_file()else{return Ok(None)};
+  let path=file.into_path().map_err(|_|"Select a local public identity plan")?;
+  let parameters=crate::r1_identity_proof::read_parameters(&path)?;
+  let request=node_controller::Request{version:1,operation:op,parameters};
+  request.validate()?;
+  Ok::<_,String>(Some(request))
+ }).await.map_err(|_|"Native public identity plan inspection interrupted")??;
+ let Some(request)=selected else{return Ok(None)};
+ let request=if observation.is_some(){crate::r1_identity_proof::observation_request(&request)?}else{request};
+ portal_nodenetwork_controller(window,app,target,request).await.map(Some)
 }

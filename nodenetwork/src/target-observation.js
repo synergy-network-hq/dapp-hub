@@ -10,7 +10,7 @@ export function targetControllerObservation(value, receivedAt = Date.now()) {
  const version = value.controllerVersion;
  const controllerVersion = boundedToken(version) || (Number.isSafeInteger(version) && version >= 0)
   ? version : 'Not reported';
- const operations = Array.isArray(value.operations) && value.operations.length <= 100 ? value.operations : [];
+ const operations = Array.isArray(value.operations) && value.operations.length <= 128 ? value.operations : [];
  return {
   receivedAt,
   operations,

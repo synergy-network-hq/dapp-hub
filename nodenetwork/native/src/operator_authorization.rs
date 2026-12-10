@@ -7,6 +7,7 @@ use sha2::{Digest,Sha256};
 use std::{collections::BTreeMap,path::Path,process::Stdio,time::{Duration,SystemTime,UNIX_EPOCH}};
 use tokio::io::{AsyncReadExt,AsyncWriteExt};
 use zeroize::Zeroizing;
+mod r1_creation;
 const PROFILE:&str="nodenetwork-isolated-formation-authorization-v1";
 const BOOTSTRAP:&str=include_str!(concat!(env!("SYNERGY_NODE_ENGINE_ROOT"),"/bootstrap.py"));
 const GATEWAY_CONTROLLER:&str=include_str!(concat!(env!("SYNERGY_NODE_ENGINE_ROOT"),"/controller.py"));
@@ -24,12 +25,15 @@ struct Document {version:u8,profile:String,target:BoundTarget,release_id:String,
 const GATEWAY_PUBLIC_INPUTS:&[&str]=&["formation-context.json","commissioning/network/genesis.json","commissioning/network/authority.json","commissioning/network/authority-root.pub","commissioning/network/network-manifest.json","commissioning/network/transport-registry.json","commissioning/network/transport-root.pub"];
 const NETWORK_PROFILE: &str = "network-provisioning.json";
 fn initial_gateway_profile(d:&Document)->Result<(),String>{
- if d.requests.iter().any(|r|r.operation=="gateway_install"||r.operation.starts_with("gateway_target_")){
-  if d.requests.len()!=1||d.requests[0].operation!="gateway_install"||d.chain_id==0||!node_controller::validator_network_id(&d.network_id)
+ let sentry=d.requests.iter().any(|r|r.operation=="sentry_install");
+ if sentry||d.requests.iter().any(|r|r.operation=="gateway_install"||r.operation.starts_with("gateway_target_")){
+  let install=if sentry{"sentry_install"}else{"gateway_install"};
+  if d.requests.len()!=1||d.requests[0].operation!=install||d.chain_id==0||!node_controller::validator_network_id(&d.network_id)
+   ||sentry&&!d.artifacts.contains_key(NETWORK_PROFILE)
    ||d.artifacts.len()!=GATEWAY_PUBLIC_INPUTS.len()+usize::from(d.artifacts.contains_key(NETWORK_PROFILE))
    ||GATEWAY_PUBLIC_INPUTS.iter().any(|name|!d.artifacts.get(*name).is_some_and(|value|pin(value)))
    ||!d.genesis_pins.as_ref().is_some_and(|pins|pins.len()==3&&["genesis.json","authority.json","authority-root.pub"].iter().all(|name|pins.get(*name)==d.artifacts.get(&format!("commissioning/network/{name}")))){
-   return Err("Initial gateway authorization requires one exact install and only the existing public formation plus six pinned signed-origin files".into())
+   return Err("Role authorization requires one exact install and the existing public formation and signed origin".into())
   }
  }Ok(())
 }
@@ -38,13 +42,18 @@ pub(super) fn require_gateway_initial(doc:&Value)->Result<(),String>{
  if !d.requests.iter().any(|r|r.operation=="gateway_install"){return Err("Gateway target operations require their own independently approved initial installation".into())}
  initial_gateway_profile(&d)
 }
-pub struct Prepared {wire:Zeroizing<Vec<u8>>,pub summary:Value,pub host_key:Option<String>,pub sha256:String,pub(super) document:String,pub(super) continuation:Option<(String,String,String)>,pub(super) runtime_profile_sha256:Option<String>}
+pub(super) fn require_sentry_initial(doc:&Value)->Result<(),String>{
+ let d:Document=serde_json::from_value(doc.clone()).map_err(|_|"Unsupported Sentry initial authorization")?;
+ if !d.requests.iter().any(|r|r.operation=="sentry_install"){return Err("Sentry operations require an independently approved Sentry installation".into())}
+ initial_gateway_profile(&d)
+}
+pub struct Prepared {wire:Zeroizing<Vec<u8>>,pub summary:Value,pub host_key:Option<String>,pub sha256:String,pub(super) document:String,pub(super) continuation:Option<(String,String,String)>,pub(super) runtime_profile_sha256:Option<String>,pub(super) r1_acceptance_sha256:Option<String>,pub(super) r1_nic_hex:Option<String>,pub(super) r1_acceptance_document:Option<String>,pub(super) r1_stage_approval:Option<crate::authorization_lifecycle::R1StageApproval>}
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 fn pin(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
 fn limit(name:&str)->Option<usize>{match name{
  NETWORK_PROFILE=>Some(16384),
  "gateway-purpose.json"=>Some(16384),
- "managed-guest.json"=>Some(16384),"commissioning-readiness.json"=>Some(128*1024),"formation-context.json"=>Some(4096),"vpn-ca.pem"=>Some(128*1024),"vpn-provider.json"=>Some(16384),"vpn-server-binding.json"=>Some(16384),"vpn-retirement.json"=>Some(16384),"vpn-unused-cancellation.json"=>Some(16384),"vpn-enrollment.json"=>Some(16384),
+ "managed-guest.json"=>Some(16384),"commissioning-readiness.json"=>Some(128*1024),"formation-context.json"=>Some(4096),"vpn-ca.pem"=>Some(128*1024),"vpn-provider.json"=>Some(16384),"vpn-server-binding.json"=>Some(16384),"vpn-retirement.json"=>Some(16384),"vpn-unused-cancellation.json"=>Some(16384),"vpn-enrollment.json"=>Some(16384),"vpn-reauthorization.json"=>Some(16384),"vpn-reauthorization-binding.json"=>Some(16384),
  "commissioning/config/node.json"=>Some(1024*1024),"commissioning/config/start-authorized.json"=>Some(65536),
  "commissioning/network/genesis.json"=>Some(4*1024*1024),"commissioning/network/authority.json"|
  "commissioning/network/network-manifest.json"|"commissioning/network/transport-registry.json"=>Some(1024*1024),
@@ -81,12 +90,19 @@ fn validate(raw:&str,target:&Target,expected:&str,now:u64)->Result<Document,Stri
  Request{version:1,operation:"install_preflight".into(),parameters:json!({"release_id":d.release_id,"manifest_sha256":d.manifest_sha256,"network_id":d.network_id,"chain_id":d.chain_id,"node_name":d.node_name})}.validate()?;
  if d.artifacts.len()>10||d.artifacts.iter().any(|(n,p)|limit(n).is_none()||!pin(p))||d.requests.is_empty()||d.requests.len()>16{return Err("Authorization inputs or requests exceed exact fixed scope".into());}
  let mut requests=std::collections::BTreeSet::new();
- for r in &d.requests{if !matches!(r.operation.as_str(),"install"|"commission"|"register"|"vpn_enroll"|"vpn_bind"|"vpn_retire"|"vpn_cancel_unused"|"vpn_stop"|"vpn_resume"|"boot_policy"|"gateway_admission_prepare"|"gateway_admission_sign"|"gateway_install"|"gateway_target_generate"|"gateway_target_commission"|"start"|"stop"|"restart"|"upgrade"|"uninstall"|"identity_generate"|"network_formation_prepare"|"network_formation_sign"|"network_transport_prepare"|"network_transport_sign"|"treasury_prepare"|"treasury_send_prepare"|"treasury_send_submit"|"guest_create"|"guest_stop"|"guest_resume"|"guest_remove"|"formation_prepare"|"genesis_stage"|"genesis_bind")||!pin(&r.request_sha256)||!requests.insert(&r.request_sha256){return Err("Only unique exact supported mutation digests may be authorized".into());}}
+ for r in &d.requests{if !matches!(r.operation.as_str(),"sentry_install"|"sentry_commission"|"gateway_route_update"|"validator_ingress_update"|"validator_ingress_start"|"validator_ingress_stop"|"install"|"commission"|"register"|"vpn_reauthorize"|"vpn_reauthorize_bind"|"vpn_enroll"|"vpn_bind"|"vpn_retire"|"vpn_cancel_unused"|"vpn_stop"|"vpn_resume"|"boot_policy"|"gateway_admission_prepare"|"gateway_admission_sign"|"gateway_install"|"gateway_target_generate"|"gateway_target_commission"|"start"|"stop"|"restart"|"upgrade"|"uninstall"|"identity_generate"|"network_formation_prepare"|"network_formation_sign"|"network_transport_prepare"|"network_transport_sign"|"treasury_prepare"|"treasury_send_prepare"|"treasury_send_submit"|"validator_admission_prepare"|"validator_admission_import_chain"|"validator_admission_import_shadow"|"membership_retirement_approve"|"membership_retirement_fee_prepare"|"membership_retirement_submit"|"ethereum_activation_approve"|"ethereum_activation_fee_prepare"|"ethereum_activation_submit" | "wallet_release_authoring_prepare" | "wallet_release_authoring_sign" | "wallet_release_delegate_issuer"|"guest_create"|"guest_stop"|"guest_resume"|"guest_remove"|"formation_prepare"|"genesis_stage"|"genesis_bind")||!pin(&r.request_sha256)||!requests.insert(&r.request_sha256){return Err("Only unique exact supported mutation digests may be authorized".into());}}
  if d.genesis_pins.as_ref().is_some_and(|p|p.len()!=3||!["genesis.json","authority.json","authority-root.pub"].iter().all(|n|p.get(*n).is_some_and(|s|pin(s)))){return Err("Exact independently approved Genesis pins required".into());}
  Ok(d)
 }
 pub fn prepare(path:&Path,target:&Target,selected_profile:Option<&Value>,control:&Path,repair_installed_gateway:bool)->Result<Prepared,String>{
  if !cfg!(debug_assertions){return Err("Operator authorization is unavailable in production builds".into());}
+ let probe=read(path,65536)?;
+ let value:Value=serde_json::from_slice(&probe).map_err(|_|"Invalid authorization document")?;
+ if value["profile"]=="nodenetwork-r1-user-validator-creation-authorization-v1"{
+  if selected_profile.is_some()||repair_installed_gateway{return Err("R1 user creation cannot use an internal infrastructure workflow".into())}
+  return r1_creation::prepare(path,target)
+ }
+
  let bytes=read(path,65536)?;let expected=digest(&bytes);
  let runtime = !initial_pin_allowed(&expected);
  if runtime && selected_profile.is_none() {
@@ -103,25 +119,46 @@ pub fn prepare(path:&Path,target:&Target,selected_profile:Option<&Value>,control
  let mut prepared = prepare_pinned(path,target,&expected,when)?;
  let doc: Value = serde_json::from_str(&prepared.document).map_err(|_|"Invalid exact authorization")?;
  if let Some(selected) = selected_profile {
-  require_gateway_initial(&doc)?;
+  let role=selected["role"].as_str().ok_or("Select the authorized network role.")?;
+  match role{
+   "rpc_gateway"=>require_gateway_initial(&doc)?,
+   "sentry" if !runtime=>require_sentry_initial(&doc)?,
+   _=>return Err("Sentry setup requires an independently compiled initial authorization.".into()),
+  }
   let expected = doc["artifacts"][NETWORK_PROFILE].as_str().filter(|value| pin(value))
    .ok_or("The authorization must bind a managed network profile")?;
   let profile = read(&path.parent().ok_or("The authorization needs a parent folder")?.join(NETWORK_PROFILE), 16384)?;
   let profile_data: Value = serde_json::from_slice(&profile).map_err(|_|"Invalid managed network profile")?;
   if digest(&profile) != expected || &profile_data != selected
    || !["network_id","chain_id","node_name"].iter().all(|key| profile_data[*key] == doc[*key])
-   || profile_data["role"] != "rpc_gateway" {
-   return Err("The selected profile differs from the exact authorized gateway profile".into());
+   || profile_data["role"] != role {
+   return Err("The selected profile differs from the exact authorized role profile".into());
   }
   prepared.summary["network_profile_sha256"] = json!(expected);
   prepared.summary["genesis_hash"] = profile_data["genesis_hash"].clone();
   prepared.summary["network_authority_sha256"] = profile_data["origin"]["authority-root.pub"].clone();
   prepared.summary["public_hostname"] = profile_data["gateway"]["public_hostname"].clone();
   if runtime {
-   crate::gateway_vpn::profile_pins(&profile_data)?;
-   for field in ["vpn_provider_sha256", "vpn_credential_locator_sha256"] {
-    prepared.summary[field] = profile_data["gateway"][field].clone();
+   let routing = profile_data["gateway"].as_object().ok_or("Gateway routing is required")?;
+   let endpoints = routing.get("sentry_endpoints").and_then(Value::as_array)
+    .filter(|routes| (1..=8).contains(&routes.len()))
+    .ok_or("Gateway authorization requires public Sentry endpoints")?;
+   let mut hosts = std::collections::HashSet::new();
+   for endpoint in endpoints {
+    let address = endpoint.as_str().and_then(|value| value.parse::<std::net::SocketAddr>().ok())
+     .filter(|address| address.port() != 0 && !address.ip().is_loopback()
+       && !address.ip().is_unspecified() && !address.ip().is_multicast()
+       && hosts.insert(address.ip()))
+     .ok_or("Gateway Sentry endpoints must be distinct and explicit")?;
+    if endpoint.as_str() != Some(address.to_string().as_str()) {
+     return Err("Gateway Sentry endpoints must use canonical addresses".into());
+    }
    }
+   if ["vpn_provider_sha256","vpn_credential_locator_sha256","validator_relay_port"]
+    .iter().any(|key| routing.contains_key(*key)) {
+    return Err("Public Sentry routing requires a gateway profile without VPN commitments".into());
+   }
+   prepared.summary["sentry_endpoints"] = json!(endpoints);
    let release = doc["release_id"].as_str().ok_or("Missing independently approved gateway release")?;
    let package = doc["manifest_sha256"].as_str().ok_or("Missing independently approved package digest")?;
    if target.kind!="remote" || target.guest.is_some() || doc["sequence"]!=1
@@ -154,7 +191,7 @@ fn prepare_pinned(path:&Path,target:&Target,expected:&str,now:u64)->Result<Prepa
  #[derive(Serialize)]struct Wire<'a>{authorization:&'a str,artifacts:BTreeMap<&'a String,&'a str>}
  let wire=Zeroizing::new(serde_json::to_vec(&Wire{authorization:text,artifacts:values}).map_err(|_|"Cannot encode authorization")?);
  if wire.len()>12*1024*1024{return Err("Authorization transfer exceeds bound".into());}
- Ok(Prepared{wire,document:text.into(),continuation:None,host_key:d.target.host_key,sha256:expected.into(),runtime_profile_sha256:None,summary:json!({"sha256":expected,"sequence":d.sequence,"expires_at":d.expires_at,"release_id":d.release_id,"manifest_sha256":d.manifest_sha256,"network_id":d.network_id,"chain_id":d.chain_id.to_string(),"node_name":d.node_name,"artifact_count":d.artifacts.len(),"requests":d.requests.iter().map(|r|json!({"operation":r.operation,"request_sha256":r.request_sha256})).collect::<Vec<_>>()})})
+ Ok(Prepared{wire,document:text.into(),continuation:None,host_key:d.target.host_key,sha256:expected.into(),runtime_profile_sha256:None,r1_acceptance_sha256:None,r1_nic_hex:None,r1_acceptance_document:None,r1_stage_approval:None,summary:json!({"sha256":expected,"sequence":d.sequence,"expires_at":d.expires_at,"release_id":d.release_id,"manifest_sha256":d.manifest_sha256,"network_id":d.network_id,"chain_id":d.chain_id.to_string(),"node_name":d.node_name,"artifact_count":d.artifacts.len(),"requests":d.requests.iter().map(|r|json!({"operation":r.operation,"request_sha256":r.request_sha256})).collect::<Vec<_>>()})})
 }
 pub async fn execute(target:Target,operator:String,prepared:Prepared,control:&Path)->Result<Value,String>{
  execute_scope(target,operator,prepared,control,"--stage-engineering-authorization").await
@@ -172,6 +209,19 @@ pub(super) async fn repair_installed_gateway_controller(target:Target,operator:S
   return Err("The installed gateway controller requires its original reviewed remote profile".into());
  }
  execute_scope(target,operator,prepared,control,"--repair-installed-gateway-controller").await
+}
+
+const AUTHORIZATION_LOADER_LIMIT:usize=96*1024;
+struct AuthorizationFrame{stub:String,prefix:Vec<u8>}
+fn authorization_frame(action:&str,continuation:bool,document:&str,target:&Target,loader:&str)->Result<Option<AuthorizationFrame>,String>{
+ if action!="--stage-engineering-authorization"||!continuation||target.guest.is_some()||target.root!="/opt/synergy"{return Ok(None)}
+ let doc:Value=serde_json::from_str(document).map_err(|_|"Validated authorization document unavailable")?;
+ if doc["profile"]!=PROFILE||!doc["node_name"].as_str().is_some_and(|v|v.starts_with("validator-"))
+  ||!doc["artifacts"].as_object().is_some_and(|v|v.is_empty())
+  ||!doc["requests"].as_array().is_some_and(|v|v.len()==1&&matches!(v[0]["operation"].as_str(),Some("upgrade"|"start"))&&v[0]["request_sha256"].as_str().is_some_and(pin)){return Ok(None)}
+ if loader.is_empty()||loader.len()>AUTHORIZATION_LOADER_LIMIT{return Err("Authenticated authorization loader exceeds frame bound".into())}
+ let stub=format!("import hashlib,sys\n_n={}\n_h='{}'\nif not 0<_n<=98304:raise SystemExit('Authenticated authorization frame refused')\n_b=sys.stdin.buffer.read(_n)\nif len(_b)!=_n or hashlib.sha256(_b).hexdigest()!=_h:raise SystemExit('Authenticated authorization frame refused')\nexec(compile(_b,'<authenticated-authorization-loader>','exec'),globals())",loader.len(),digest(loader.as_bytes()));
+ Ok(Some(AuthorizationFrame{stub,prefix:loader.as_bytes().to_vec()}))
 }
 
 async fn execute_scope(target:Target,operator:String,mut prepared:Prepared,control:&Path,action:&str)->Result<Value,String>{
@@ -195,19 +245,33 @@ async fn execute_scope(target:Target,operator:String,mut prepared:Prepared,contr
   if prepared.wire.len()>12*1024*1024{return Err("Gateway controller recovery exceeds its transfer bound".into())}
   format!("NATIVE_AUTHENTICATED_GATEWAY_CONTROLLER_SHA256=\"{}\"\n",digest(GATEWAY_CONTROLLER.as_bytes()))
  }else{String::new()};
+ let continuation=if let Some(acceptance)=&prepared.r1_acceptance_sha256{
+  let nic=prepared.r1_nic_hex.as_deref().ok_or("Missing R1 network")?;
+  if !prepared.r1_stage_approval.as_ref().is_some_and(|proof|proof.matches(&prepared.sha256,nic)){
+   return Err("R1 stage requires actual verified native installation lineage".into())
+  }
+  let mut globals=format!("NATIVE_AUTHENTICATED_R1_RELEASE_ACCEPTANCE_SHA256=\"{acceptance}\"\n");
+  if let Some((initial,parent,bound_nic))=&prepared.continuation{
+   if bound_nic!=nic{return Err("R1 continuation network differs".into())}
+   globals.push_str(&format!("NATIVE_AUTHENTICATED_AUTHORIZATION_INITIAL_SHA256=\"{initial}\"\nNATIVE_AUTHENTICATED_AUTHORIZATION_PARENT_SHA256=\"{parent}\"\nNATIVE_AUTHENTICATED_AUTHORIZATION_NIC_HEX=\"{nic}\"\n"));
+  }
+  globals
+ }else{continuation};
  let script=format!("NATIVE_AUTHENTICATED_AUTHORIZATION_SHA256=\"{}\"\n{continuation}{replacement}{BOOTSTRAP}",prepared.sha256);
  let script=node_bootstrap::bootstrap_script(&script)?;
+ let frame=authorization_frame(action,prepared.continuation.is_some(),&prepared.document,&target,&script)?;
+ let command_script=frame.as_ref().map(|value|value.stub.as_str()).unwrap_or(&script);
  let mut c=if target.kind=="local"{
   if !cfg!(all(target_os="linux",target_arch="x86_64")){return Err("Local authorization requires Linux x86_64".into());}
-  let mut c=tokio::process::Command::new("/usr/bin/sudo");c.args(["-n","/usr/bin/python3","-I","-B","-c",&script,action]);c
+  let mut c=tokio::process::Command::new("/usr/bin/sudo");c.args(["-n","/usr/bin/python3","-I","-B","-c",command_script,action]);c
  }else{
-  let quote=script.replace('\'',"'\\''");node_controller::remote_command(&target,control,&operator,&format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c '{quote}' {action}"),Some(&pin_path))?
+  let quote=command_script.replace('\'',"'\\''");node_controller::remote_command(&target,control,&operator,&format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c '{quote}' {action}"),Some(&pin_path))?
  };
  c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
  let mut child=c.spawn().map_err(|_|"Cannot start authenticated authorization transport")?;
  let mut input=child.stdin.take().ok_or("Authorization input unavailable")?;let output=child.stdout.take().ok_or("Authorization output unavailable")?;
  let result=tokio::time::timeout(Duration::from_secs(120),async{
-  let send=async{input.write_all(&prepared.wire).await.map_err(|_|"Authorization transport interrupted")?;drop(input);Ok::<_,&str>(())};
+  let send=async{if let Some(frame)=&frame{input.write_all(&frame.prefix).await.map_err(|_|"Authorization loader frame interrupted")?;}input.write_all(&prepared.wire).await.map_err(|_|"Authorization transport interrupted")?;drop(input);Ok::<_,&str>(())};
   let receive=async{let mut bytes=Vec::new();output.take(65537).read_to_end(&mut bytes).await.map_err(|_|"Authorization response unavailable")?;if bytes.len()>65536{return Err("Authorization response exceeds bound");}Ok(bytes)};
   let (_,bytes)=tokio::try_join!(send,receive)?;
   let status=child.wait().await.map_err(|_|"Authorization process outcome unknown")?;if !status.success(){return Err("Authorization transport failed; inspect target before any further operation");}
@@ -225,9 +289,9 @@ fn approved_initial(candidate:&str,single:Option<&str>,set:Option<&str>,debug:bo
  let mut values=std::collections::BTreeSet::new();
  if let Some(set)=set{for p in set.split(','){if !pin(p)||!values.insert(p){return false}}}
  if let Some(single)=single{if !pin(single)||(set.is_some()&&!values.contains(single)){return false}values.insert(single);}
- // Six independently pinned engineering documents permit five retained
- // validator origins plus a gateway; this is not a consensus roster bound.
- debug&&!values.is_empty()&&values.len()<=6&&values.contains(candidate)
+ // Eight independently pinned engineering documents permit five retained
+ // validator origins, a gateway and two sentries; this is not a consensus roster bound.
+ debug&&!values.is_empty()&&values.len()<=8&&values.contains(candidate)
 }
 pub(super) fn initial_pin_allowed(candidate:&str)->bool{
  approved_initial(candidate,option_env!("SYNERGY_NODENETWORK_QUALIFICATION_AUTHORIZATION_SHA256"),option_env!("SYNERGY_NODENETWORK_QUALIFICATION_AUTHORIZATION_SHA256S"),cfg!(debug_assertions))
@@ -282,7 +346,7 @@ impl ContinuationOrigin<'_> {
                     || initial["artifacts"]["formation-context.json"] != formation
                     || next["sequence"].as_u64().is_none_or(|sequence| sequence <= 1)
                     || !matches!(operation,
-                        "gateway_target_generate" | "gateway_target_commission"
+                        "gateway_target_generate" | "gateway_target_commission" | "gateway_route_update"
                         | "vpn_enroll" | "vpn_bind" | "vpn_retire" | "vpn_cancel_unused"
                         | "vpn_stop" | "vpn_resume" | "register" | "start" | "stop"
                         | "restart" | "boot_policy" | "upgrade" | "uninstall")
@@ -314,7 +378,7 @@ pub(super) fn continuation(
         .map_err(|_| "Cannot encode continuation")?);
     Ok(Prepared {
         wire, document: text, host_key: d.target.host_key, sha256: hash.clone(),
-        continuation: Some((initial, parent.into(), formation.into())), runtime_profile_sha256: None,
+        continuation: Some((initial, parent.into(), formation.into())), runtime_profile_sha256: None, r1_acceptance_sha256: None, r1_nic_hex: None, r1_acceptance_document: None, r1_stage_approval: None,
         summary: json!({"sha256":hash, "sequence":d.sequence, "expires_at":d.expires_at}),
     })
 }
@@ -336,8 +400,8 @@ pub(super) fn gateway_continuation(mut doc:Value,target:&Target,initial:&str,par
 pub(super) struct NativeVpnArtifact<'a>{pub name:&'a str,pub bytes:&'a [u8],pub ca:Option<&'a [u8]>,pub provider:Option<&'a [u8]>}
 pub(super) fn vpn_continuation(mut doc:Value,target:&Target,origin:ContinuationOrigin<'_>,parent:&str,formation:&str,artifact:NativeVpnArtifact<'_>)->Result<Prepared,String>{
  let NativeVpnArtifact{name,bytes,ca,provider}=artifact;
- if !matches!(name,"vpn-enrollment.json"|"vpn-server-binding.json"|"vpn-retirement.json"|"vpn-unused-cancellation.json")||bytes.is_empty()||bytes.len()>16384{return Err("Invalid native VPN continuation input".into())}
- let operation=if name=="vpn-enrollment.json"{"vpn_enroll"}else if name=="vpn-server-binding.json"{"vpn_bind"}else if name=="vpn-unused-cancellation.json"{"vpn_cancel_unused"}else{"vpn_retire"};
+ if !matches!(name,"vpn-reauthorization-binding.json"|"vpn-reauthorization.json"|"vpn-enrollment.json"|"vpn-server-binding.json"|"vpn-retirement.json"|"vpn-unused-cancellation.json")||bytes.is_empty()||bytes.len()>16384{return Err("Invalid native VPN continuation input".into())}
+ let operation=if name=="vpn-reauthorization.json"{"vpn_reauthorize"}else if name=="vpn-reauthorization-binding.json"{"vpn_reauthorize_bind"}else if name=="vpn-enrollment.json"{"vpn_enroll"}else if name=="vpn-server-binding.json"{"vpn_bind"}else if name=="vpn-unused-cancellation.json"{"vpn_cancel_unused"}else{"vpn_retire"};
  if doc["requests"][0]["operation"]!=operation{return Err("VPN artifact and exact request differ".into())}
  let mut prepared=continuation(doc.clone(),target,origin,parent,formation)?;
  doc["artifacts"]=json!({name:digest(bytes)});
@@ -481,7 +545,61 @@ pub(super) fn transport_continuation(mut doc:Value,target:&Target,initial:&str,p
   assert!(validate(&raw,&t,&"f".repeat(64),1000).is_err());
   let mut other=t.clone();other.port=Some(22282);assert!(validate(&raw,&other,&digest(raw.as_bytes()),1000).is_err());
  }
- #[test]fn initial_document_set_is_bounded_exact_and_debug_only(){let pins=(0..6).map(|i|format!("{i:064x}")).collect::<Vec<_>>();let six=pins.join(",");for pin in &pins{assert!(approved_initial(pin,None,Some(&six),true))}assert!(!approved_initial(&pins[0],None,Some(&six),false));assert!(!approved_initial(&"f".repeat(64),None,Some(&six),true));assert!(!approved_initial(&pins[0],None,Some(&format!("{six},{}","f".repeat(64))),true));assert!(!approved_initial(&pins[0],None,Some(&format!("{six},{}",pins[0])),true));assert!(!approved_initial(&pins[0],Some(&"e".repeat(64)),Some(&six),true));assert!(!approved_initial(&pins[0],None,Some(&format!("{six},")),true));}
+ #[test]fn initial_document_set_is_bounded_exact_and_debug_only(){let pins=(0..8).map(|i|format!("{i:064x}")).collect::<Vec<_>>();let eight=pins.join(",");for pin in &pins{assert!(approved_initial(pin,None,Some(&eight),true))}assert!(!approved_initial(&pins[0],None,Some(&eight),false));assert!(!approved_initial(&"f".repeat(64),None,Some(&eight),true));assert!(!approved_initial(&pins[0],None,Some(&format!("{eight},{}","f".repeat(64))),true));assert!(!approved_initial(&pins[0],None,Some(&format!("{eight},{}",pins[0])),true));assert!(!approved_initial(&pins[0],Some(&"e".repeat(64)),Some(&eight),true));assert!(!approved_initial(&pins[0],None,Some(&format!("{eight},")),true));}
 
  #[test]fn exact_native_pin_target_expiry_and_request_validation_precede_input_access(){let(t,d)=fixture();let raw=d.to_string();assert!(validate(&raw,&t,&digest(raw.as_bytes()),1000).is_ok());assert!(validate(&raw,&t,&"0".repeat(64),1000).is_err());let other=Target{port:Some(22282),..t.clone()};assert!(validate(&raw,&other,&digest(raw.as_bytes()),1000).is_err());assert!(validate(&raw,&t,&digest(raw.as_bytes()),1060).is_err());for (key,value)in[("artifacts",json!({"../../private-key":"b".repeat(64)})),("requests",json!([{"operation":"shell","request_sha256":"c".repeat(64)}])),("sequence",json!(0))]{let mut bad=d.clone();bad[key]=value;let bytes=bad.to_string();assert!(validate(&bytes,&t,&digest(bytes.as_bytes()),1000).is_err());}}
 }
+
+#[cfg(test)]mod framed_authorization_tests{
+ use super::*;use std::io::Write;
+ fn target()->Target{Target{kind:"remote".into(),host:Some("73.79.66.255".into()),port:Some(5619),root:"/opt/synergy".into(),guest:None}}
+ fn document(operation:&str,name:&str)->String{json!({"profile":PROFILE,"node_name":name,"artifacts":{},"requests":[{"operation":operation,"request_sha256":"a".repeat(64)}]}).to_string()}
+ fn run(frame:&AuthorizationFrame,bytes:&[u8])->std::process::Output{
+  let mut child=std::process::Command::new("/usr/bin/python3").args(["-I","-B","-c",&frame.stub,"--stage-engineering-authorization"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+  child.stdin.take().unwrap().write_all(bytes).unwrap();child.wait_with_output().unwrap()
+ }
+ #[test]fn real_python_frame_preserves_exact_wire_and_refuses_tamper_short_and_limits(){
+  let wire=br#"{"authorization":"fixed-public-test","artifacts":{}}"#;
+  let suffix=format!("\nimport base64\nassert sys.argv[1:]==['--stage-engineering-authorization']\n_wire=sys.stdin.buffer.read(4097)\nassert _wire==base64.b64decode('{}')\nprint('exact-wire-preserved')\n",STANDARD.encode(wire));
+  let loader=node_bootstrap::bootstrap_script(&format!("__name__='fixture'\n{BOOTSTRAP}{suffix}")).unwrap();assert!(loader.len()>65536&&loader.len()<=AUTHORIZATION_LOADER_LIMIT);
+  let frame=authorization_frame("--stage-engineering-authorization",true,&document("upgrade","validator-04"),&target(),&loader).unwrap().unwrap();
+  let args=["/usr/bin/python3","-I","-B","-c",frame.stub.as_str(),"--stage-engineering-authorization"];let count=args.iter().map(|v|v.len()+1).sum::<usize>();assert!(count<65536);assert!(!frame.stub.contains(&loader));
+  let body=[frame.prefix.as_slice(),wire.as_slice()].concat();let output=run(&frame,&body);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));assert_eq!(output.stdout,b"exact-wire-preserved\n");
+  let mut tampered=body.clone();tampered[0]^=1;let output=run(&frame,&tampered);assert!(!output.status.success()&&output.stdout.is_empty());
+  let output=run(&frame,&frame.prefix[..frame.prefix.len()-10]);assert!(!output.status.success()&&output.stdout.is_empty());
+  for count in [0,AUTHORIZATION_LOADER_LIMIT+1]{let bad=AuthorizationFrame{stub:frame.stub.replacen(&format!("_n={}",frame.prefix.len()),&format!("_n={count}"),1),prefix:Vec::new()};let output=run(&bad,b"");assert!(!output.status.success()&&output.stdout.is_empty());}
+  assert!(authorization_frame("--stage-engineering-authorization",true,&document("upgrade","validator-04"),&target(),"").is_err());
+  assert!(authorization_frame("--stage-engineering-authorization",true,&document("upgrade","validator-04"),&target(),&"x".repeat(AUTHORIZATION_LOADER_LIMIT+1)).is_err());
+  eprintln!("real framed loader {} bytes; short Python argv {} bytes; exact original wire {} bytes",loader.len(),count,wire.len());
+ }
+ #[test]fn framing_is_only_existing_physical_validator_upgrade_or_start_continuation(){
+  for operation in ["upgrade","start"]{assert!(authorization_frame("--stage-engineering-authorization",true,&document(operation,"validator-04"),&target(),"print('fixture')").unwrap().is_some());}
+  for operation in ["vpn_resume","vpn_reauthorize","guest_remove","commission","gateway_install","sentry_install"]{assert!(authorization_frame("--stage-engineering-authorization",true,&document(operation,"validator-04"),&target(),"fixture").unwrap().is_none());}
+  for name in ["rpc-gateway","rpc-sentry-03"]{assert!(authorization_frame("--stage-engineering-authorization",true,&document("upgrade",name),&target(),"fixture").unwrap().is_none());}
+  for action in ["--prepare-existing-gateway-stage","--repair-installed-gateway-controller"]{assert!(authorization_frame(action,true,&document("upgrade","validator-04"),&target(),"fixture").unwrap().is_none());}
+  assert!(authorization_frame("--stage-engineering-authorization",false,&document("upgrade","validator-04"),&target(),"fixture").unwrap().is_none());
+ }
+}
+
+#[cfg(test)]mod renewal_artifact_tests{
+ use super::*;
+ #[test]fn renewal_private_input_and_public_binding_have_only_their_existing_exact_limits_and_operations(){
+  let t=Target{kind:"remote".into(),host:Some("127.0.0.1".into()),port:Some(22),root:"/opt/synergy".into(),guest:None};let mut doc=json!({"version":1,"profile":PROFILE,"target":{"kind":"remote","host":"127.0.0.1","port":22,"root":"/opt/synergy","host_key":format!("127.0.0.1 ssh-ed25519 {}",STANDARD.encode([b"\0\0\0\x0bssh-ed25519\0\0\0\x20".as_slice(),&[0u8;32]].concat())),"machine_id_sha256":null},"release_id":"fixture","manifest_sha256":"a".repeat(64),"network_id":"fixture","chain_id":99999,"node_name":"validator-test","sequence":2,"expires_at":1,"artifacts":{},"requests":[],"genesis_pins":null});let now=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();doc["sequence"]=json!(2);doc["expires_at"]=json!(now+60);
+  let initial=option_env!("SYNERGY_NODENETWORK_QUALIFICATION_AUTHORIZATION_SHA256").or_else(||option_env!("SYNERGY_NODENETWORK_QUALIFICATION_AUTHORIZATION_SHA256S").and_then(|v|v.split(',').next())).unwrap();
+  for(name,operation)in[("vpn-reauthorization.json","vpn_reauthorize"),("vpn-reauthorization-binding.json","vpn_reauthorize_bind")]{
+   assert_eq!(limit(name),Some(16384));let mut current=doc.clone();current["requests"]=json!([{"operation":operation,"request_sha256":"c".repeat(64)}]);
+   let artifact=||NativeVpnArtifact{name,bytes:b"fixed-native-input",ca:None,provider:None};
+   assert!(vpn_continuation(current.clone(),&t,ContinuationOrigin::Compiled(initial),&"b".repeat(64),&"d".repeat(64),artifact()).is_ok());
+   current["requests"][0]["operation"]=json!("stop");assert!(vpn_continuation(current,&t,ContinuationOrigin::Compiled(initial),&"b".repeat(64),&"d".repeat(64),artifact()).is_err());
+   let mut current=doc.clone();current["requests"]=json!([{"operation":operation,"request_sha256":"c".repeat(64)}]);
+   for bytes in [Vec::new(),vec![b'x';16385]]{assert!(vpn_continuation(current.clone(),&t,ContinuationOrigin::Compiled(initial),&"b".repeat(64),&"d".repeat(64),NativeVpnArtifact{name,bytes:&bytes,ca:None,provider:None}).is_err());}
+  }
+  assert_eq!(limit("vpn-reauthorization-other.json"),None);
+ }
+}
+
+pub(super) fn verify_r1_initial(document:&str,target:&Target,expected:&str,record:&str)->Result<Value,String>{
+ r1_creation::verify_saved(document,target,expected,record)
+}
+
+pub(crate) fn decode_r1_public_json(raw:&[u8])->Result<Value,String>{r1_creation::decode_public_json(raw)}
