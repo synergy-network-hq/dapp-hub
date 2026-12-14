@@ -1,3 +1,4 @@
+import {readSelectedRecord} from './selected-network.js';
 import {atlasSummary} from "../../jarvis/offline/context.js";
 import {JarvisHelp} from "../../jarvis/offline/Help.jsx";
 import {useState,useEffect,useRef} from "react";
@@ -5,7 +6,46 @@ import {useNative,atlas,rpc,openExternal,openWallet,snrg,GOVERNANCE,DAO_RESERVE,
 export function AtlasApp(){
  const n = useNative();
  const permitted = n.permit('atlas', 'readNetwork');
- return <Application key={n.endpointId + ':' + n.endpoint.chainId + ':' + permitted} permitted={permitted}/>;
+ const scope = JSON.stringify([n.endpointId, n.endpoint.rpc, n.endpoint.chainId, permitted]);
+ if (Number(n.endpoint.chainId) === 9969) return <SelectedNetwork key={scope} permitted={permitted}/>;
+ if (Number(n.endpoint.chainId) !== 1266) return <p>Atlas has no data source for this network.</p>;
+ return <Application key={scope} permitted={permitted}/>;
+}
+function SelectedNetwork({permitted}) {
+ const n = useNative();
+ const [query, setQuery] = useState('');
+ const [lookup, setLookup] = useState('');
+ useEffect(() => {
+   const load = event => {
+     const incoming = event?.detail || localStorage.getItem('portal-native-v1:atlasLookup');
+     if (!incoming) return;
+     const value = String(incoming).replace(/^"|"$/g, '').trim();
+     setQuery(value);
+     setLookup(value);
+     localStorage.removeItem('portal-native-v1:atlasLookup');
+   };
+   load();
+   window.addEventListener('portal-atlas-lookup', load);
+   return () => window.removeEventListener('portal-atlas-lookup', load);
+ }, []);
+ const value = useResource(signal => {
+   if (!permitted) throw Error('Allow Atlas network access in Security.');
+   return readSelectedRecord(atlas, n.endpoint, lookup, signal);
+ }, lookup);
+ if (!permitted) return <p>Allow Atlas network access in Security.</p>;
+ return <Card title="Chain 9969 lookup">
+   <p>Official Atlas index · Chain 9969</p>
+   <form className="native-search" onSubmit={event => {
+     event.preventDefault();
+     if (query.trim() === lookup) value.reload();
+     else setLookup(query.trim());
+   }}>
+     <input aria-label="Block height or native transaction ID" placeholder="Block height or native transaction ID" value={query} onChange={event => setQuery(event.target.value)}/>
+     <button>Look up</button>
+   </form>
+   <ErrorMessage error={value.error}/>
+   {value.loading ? <p>Reading selected endpoint…</p> : !value.error && (value.data ? <Detail data={value.data}/> : <p>No matching indexed record was returned.</p>)}
+ </Card>;
 }
 function Application({permitted}){
  const n=useNative(),[tab,setTab]=useState('blocks'),[page,setPage]=useState(1),[query,setQuery]=useState(''),[lookup,setLookup]=useState(''),[detail,setDetail]=useState(null);const action=useAction();

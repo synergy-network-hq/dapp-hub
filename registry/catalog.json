@@ -319,8 +319,8 @@
       "schemaVersion": 1,
       "id": "node",
       "name": "NodeNetwork",
-      "desc": "Closed-operator workspace for Synergy validator setup, isolation checks and managed updates",
-      "audience": "Authorized genesis operators; community enrollment closed",
+      "desc": "Synergy validator setup, isolation checks and managed updates",
+      "audience": "Validator operators, subject to the selected network and target enrollment policy",
       "status": "available",
       "publisher": "Synergy Network",
       "sections": [

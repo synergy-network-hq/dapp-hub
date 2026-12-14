@@ -22,18 +22,27 @@ def load(path):
 
 def release(value):
     if value is None:return
-    require(isinstance(value,dict) and set(value)=={'version','artifact','capabilities','signature','qualification'},'Invalid release fields')
+    fields={'version','artifact','capabilities','signature','qualification'}
+    require(isinstance(value,dict),'Invalid release fields')
+    if 'manifestSchemaVersion' in value:
+        require(type(value['manifestSchemaVersion']) is int and value['manifestSchemaVersion'] in (1,2),'Unsupported release capability schema')
+        fields.add('manifestSchemaVersion')
+        if value['manifestSchemaVersion']==2:fields.add('requiredCapabilities')
+    require(set(value)==fields,'Invalid release fields')
     version=value['version'];require(isinstance(version,str) and re.fullmatch(r'\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?',version),'Invalid semantic release version')
     artifact=value['artifact'];require(isinstance(artifact,dict) and set(artifact)=={'url','sha256','bytes'},'Invalid artifact fields')
     url=artifact['url'];parsed=urlsplit(url)
-    require(url==f'{REPOSITORY}/releases/download/v{version}/'+parsed.path.rsplit('/',1)[-1] and parsed.scheme=='https' and parsed.netloc=='github.com' and not parsed.query and not parsed.fragment and re.fullmatch(r'[-a-zA-Z0-9_.]+',parsed.path.rsplit('/',1)[-1]),'Artifact must use official versioned HTTPS release URL')
+    require(url==f'{REPOSITORY}/releases/download/v{version}/'+parsed.path.rsplit('/',1)[-1] and parsed.scheme=='https' and parsed.netloc=='github.com' and not parsed.query and not parsed.fragment and parsed.path.rsplit('/',1)[-1] not in ('.','..') and re.fullmatch(r'[-a-zA-Z0-9_.]+',parsed.path.rsplit('/',1)[-1]),'Artifact must use official versioned HTTPS release URL')
     require(re.fullmatch('[a-f0-9]{64}',artifact['sha256']) and type(artifact['bytes']) is int and 0<artifact['bytes']<=268435456,'Invalid artifact digest/size')
     caps=value['capabilities'];require(isinstance(caps,list) and len(caps)==len(set(caps)) and set(caps)<=CAPABILITIES,'Unknown or duplicate capability')
+    if 'requiredCapabilities' in value:
+        required=value['requiredCapabilities']
+        require(isinstance(required,list) and len(set(required))==len(required) and set(required)<=set(caps),'Invalid required release capabilities')
     sig=value['signature'];require(isinstance(sig,dict) and set(sig)=={'algorithm','provider','keyId','value'},'Invalid release signature fields')
     require(sig['algorithm']=='ML-DSA-87' and sig['provider']=='APQE','Native releases require APQE ML-DSA-87; classical signatures are prohibited')
     require(isinstance(sig['keyId'],str) and re.fullmatch('[a-zA-Z0-9._:-]{1,128}',sig['keyId']),'Invalid authority key identifier')
     require(len(base64.b64decode(sig['value'],validate=True))==4627,'Invalid ML-DSA-87 signature encoding/size')
-    q=value['qualification'];require(isinstance(q,dict) and set(q)=={'profile','reportSha256'} and isinstance(q['profile'],str) and 0<len(q['profile'])<=128 and re.fullmatch('[a-f0-9]{64}',q['reportSha256']),'Invalid qualification evidence reference')
+    q=value['qualification'];require(isinstance(q,dict) and set(q)=={'profile','reportSha256'} and isinstance(q['profile'],str) and q['profile'].strip() and len(q['profile'])<=128 and re.fullmatch('[a-f0-9]{64}',q['reportSha256']),'Invalid qualification evidence reference')
 
 def catalog(root):
     apps=[];seen=set()
@@ -88,6 +97,15 @@ class PolicyTests(unittest.TestCase):
             with self.assertRaises(ValueError):catalog(root)
     def candidate(self):return {'version':'1.0.0','artifact':{'url':REPOSITORY+'/releases/download/v1.0.0/wallet.tar','sha256':'a'*64,'bytes':100},'capabilities':['readWallet'],'signature':{'algorithm':'ML-DSA-87','provider':'APQE','keyId':'release-test','value':base64.b64encode(bytes(4627)).decode()},'qualification':{'profile':'test-only','reportSha256':'b'*64}}
     def test_structural_metadata_is_not_crypto_verification(self):release(self.candidate())
+    def test_required_capabilities_are_version_bound(self):
+        value=self.candidate()
+        value.update(manifestSchemaVersion=2,requiredCapabilities=['readWallet'])
+        release(value)
+        for invalid in (['externalLinks'],['readWallet','readWallet'],None):
+            value['requiredCapabilities']=invalid
+            with self.assertRaises(ValueError):release(value)
+        del value['manifestSchemaVersion']
+        with self.assertRaises(ValueError):release(value)
     def test_classical_signature_rejected(self):
         value=self.candidate();value['signature']['algorithm']='Ed25519'
         with self.assertRaises(ValueError):release(value)

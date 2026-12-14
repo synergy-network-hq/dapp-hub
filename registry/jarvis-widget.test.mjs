@@ -30,6 +30,7 @@ test('all four dashboard entries render Jarvis with revoked app access', async (
           });
           export const useResource = () => ({});
           export const atlas = () => { throw Error('unexpected request'); };
+          export const rpc = atlas;
           export const snrg = String, short = String, ErrorMessage = () => null;
         `;
       },

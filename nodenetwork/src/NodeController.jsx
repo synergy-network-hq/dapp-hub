@@ -1,11 +1,11 @@
 import {useState} from 'react';
 import {nodeNetworkController,nodeNetworkBootstrap} from "./native-services.js";
 import {Card,Detail,ErrorMessage,useResource,Resource} from "@synergy-network/portal-native/dapp-sdk";
-import {R5_BASELINE,controllerOperation,installParameters} from './nodeNetwork.js';
+import {R5_BASELINE,controllerOperation,installParameters,releaseParameters,validatorDraft,serviceProgress} from './nodeNetwork.js';
 
-export function NodeController({target,permitted,tab,master,localSupported}){
+export function NodeController({target,profile,permitted,tab,master,localSupported}){
  const [operator,setOperator]=useState('');
- const [form,setForm]=useState({...R5_BASELINE,network_id:'',chain_id:'99999',node_name:''});
+ const [form,setForm]=useState(() => validatorDraft(profile));
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[result,setResult]=useState(null),[confirmation,setConfirmation]=useState('');
  const key=JSON.stringify(target);
  const capabilities=useResource(()=>{
@@ -23,31 +23,32 @@ export function NodeController({target,permitted,tab,master,localSupported}){
  async function bootstrap(){
   if(!permitted||busy)return;
   setBusy(true);setError('');setResult(null);
-  try{const response=await nodeNetworkBootstrap(target,operator,installParameters(form));if(response){setResult({operation:'bootstrap',result:response});capabilities.reload();}}
+  try{const response=await nodeNetworkBootstrap(target,operator,installParameters(form,profile.chainId));if(response){setResult({operation:'bootstrap',result:response});capabilities.reload();}}
   catch(failure){setError(String(failure?.message||failure));}
   finally{setBusy(false);}
  }
  function button(operation,label,parameters=()=>({})){
-  const gate=controllerOperation(state,operation);
+  const gate=controllerOperation(state,operation,{validatorSetupChainId:tab==='Validator setup'?profile.chainId:undefined});
   return <div className="native-controller-action" key={operation}><button disabled={!permitted||busy||!gate.available} onClick={()=>{try{run(operation,parameters());}catch(failure){setError(failure.message);}}}>{label}</button>{!gate.available&&<small>{gate.blocker}</small>}</div>;
  }
  const field=(key,label)=><label key={key}>{label}<input aria-label={label} value={form[key]} autoComplete="off" onChange={event=>setForm({...form,[key]:event.target.value})}/></label>;
- const release=()=>{const p=installParameters({...form,network_id:form.network_id||'preflight-network',node_name:form.node_name||'preflight-node'});return {release_id:p.release_id,manifest_sha256:p.manifest_sha256};};
+ const release=()=>releaseParameters(form);
+ const serviceEvidence = result && serviceProgress(result.operation, result.result);
  return <div className="native-controller">
   <Card title="Authenticated target controller" action={<button disabled={!permitted||busy} onClick={capabilities.reload}>Inspect selected target</button>}>
-   <Resource value={capabilities}>{data=><Detail data={{platform:data.platform,architecture:data.architecture,root:data.root,installed:data.installed,localValidatorSupported:data.localValidatorSupported,controllerVersion:data.controllerVersion,communityEnrollment:data.communityEnrollment}}/>}</Resource>
+   <Resource value={capabilities}>{data=><Detail data={{platform:data.platform,architecture:data.architecture,root:data.root,installed:data.installed,installedRole:['validator','rpc_gateway','sentry'].includes(data.installed_role)?data.installed_role:'Unreported',localValidatorSupported:data.localValidatorSupported,controllerVersion:data.controllerVersion,communityEnrollment:data.communityEnrollment}}/>}</Resource>
    <p>Inspect an enrolled target, or bootstrap a clean target from the approved master below. Remote access uses an enrolled dedicated account, verified SSH host keys and agent credentials. No password or private key is sent to the dApp.</p>
   </Card>
   {tab==='Validator setup'&&<div className="native-grid">
    <Card title="Approved installation package">
-    {field('release_id','Approved release ID')}{field('manifest_sha256','Approved manifest SHA-256')}{field('network_id','Approved network incarnation')}{field('chain_id','Approved chain ID')}{field('node_name','Validator node name')}
+    {field('release_id','Approved release ID')}{field('manifest_sha256','Approved manifest SHA-256')}{field('network_id','Approved network incarnation')}<p>Selected network · {profile.name} · Chain {form.chain_id} · Validator</p>{field('node_name','Validator node name')}
     {master&&<button onClick={()=>setForm({...form,release_id:master.release,manifest_sha256:master.manifestSha256})}>Use inspected manifest in preflight</button>}
     <label>Existing administrative SSH account<input aria-label="Existing administrative SSH account" value={operator} onChange={event=>setOperator(event.target.value)} autoComplete="off"/></label>
     <button disabled={!permitted||busy||!operator||(target.kind==='local'&&!localSupported)} onClick={bootstrap}>Bootstrap clean target from approved master</button>
     <p>Bootstrap uses native package and public-key pickers, verified SSH host identity and agent authentication. Its embedded canonical engine requires an empty /opt/Synergy and confirms the exact target and privilege scope before transmission.</p>
-    <p>The R5 baseline is shown for comparison. Its digest alone does not approve this target, network or installation.</p>
-    {button('install_preflight','Run installation preflight',()=>installParameters(form))}
-    {button('install','Install approved node',()=>installParameters(form))}
+    <p>Historical R5 release · {R5_BASELINE.release_id}. Verify the approved release and incarnation for the selected network.</p>
+    {button('install_preflight','Run installation preflight',()=>installParameters(form,profile.chainId))}
+    {button('install','Install approved node',()=>installParameters(form,profile.chainId))}
     {button('commission','Verify and commission provisioned custody')}
     {button('register','Register contained service')}
    </Card>
@@ -74,6 +75,14 @@ export function NodeController({target,permitted,tab,master,localSupported}){
    <p>Uninstall removes node custody, signing-safety records and chain data. Review the host scope and preserve required material through an approved operational procedure first.</p>
   </Card>}
   {busy&&<p role="status">Waiting for the target controller. Do not repeat the operation.</p>}
-  <ErrorMessage error={error}/>{result&&<Card title={`Controller result · ${result.operation}`}><Detail data={result.result}/></Card>}
+  <ErrorMessage error={error}/>{result&&<Card title={`Controller result · ${result.operation}`}>{serviceEvidence ? <>
+     {serviceEvidence['Observed services'] ? <table aria-label="Observed target services">
+       <thead><tr><th>Service</th><th>State</th><th>Health</th><th>Readiness</th></tr></thead>
+       <tbody>{serviceEvidence['Observed services'].map((row, index) => <tr key={row.service + ':' + index}>
+         <td>{row.service}</td><td>{row.state}</td><td>{row.health}</td><td>{row.readiness}</td>
+       </tr>)}</tbody>
+     </table> : <Detail data={serviceEvidence}/>}
+     <p>These target service observations do not establish validator enrollment, effective consensus membership, reinstatement or final reward settlement.</p>
+   </> : <Detail data={result.result}/>}</Card>}
  </div>;
 }
