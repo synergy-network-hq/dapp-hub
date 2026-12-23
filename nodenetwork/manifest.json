@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "node",
   "name": "NodeNetwork",
-  "desc": "Closed-operator workspace for Synergy validator setup, isolation checks and managed updates",
+  "desc": "Set up and manage nodes as an authorized operator.",
   "audience": "Authorized genesis operators; community enrollment closed",
   "status": "available",
   "publisher": "Synergy Network",

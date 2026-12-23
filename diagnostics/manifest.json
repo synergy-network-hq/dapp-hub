@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "diagnostics",
   "name": "Diagnostics",
-  "desc": "Network/node/application health and troubleshooting",
+  "desc": "Check app and node health and investigate problems.",
   "audience": "Advanced users",
   "status": "coming-soon",
   "publisher": "Synergy Network",

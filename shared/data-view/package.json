@@ -1,0 +1,16 @@
+{
+  "name": "@synergy-network/dapp-data-view",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/model.js",
+    "./source-age": "./src/SourceAge.jsx",
+    "./protocol-observations": "./src/protocol-observations.js",
+    "./r1-read-contract": "./src/r1-read-contract.js",
+    "./r1-managed-key-contract": "./src/r1-managed-key-contract.js"
+  },
+  "peerDependencies": {
+    "react": ">=18"
+  }
+}

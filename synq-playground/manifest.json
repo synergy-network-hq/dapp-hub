@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "synq-playground",
   "name": "SynQ Playground",
-  "desc": "Lightweight SynQ development/testing",
+  "desc": "Write and test SynQ code.",
   "audience": "Developers",
   "status": "coming-soon",
   "publisher": "Synergy Network",
