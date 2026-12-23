@@ -55,16 +55,16 @@ function settings(local,kind='remote'){
 test('actual target settings disables unsupported saves but preserves monitor-only and saved target',()=>{
  const html=renderToStaticMarkup(settings(observed('windows')));
  assert.match(html,/<button[^>]*disabled=""[^>]*>[\s\S]*?This computer/);
- assert.match(html,/<button[^>]*disabled=""[^>]*>[\s\S]*?Remote machine/);
- assert.match(html,/<button disabled="">Save validator target/);
+ assert.match(html,/<button[^>]*disabled=""[^>]*>[\s\S]*?Another computer/);
+ assert.match(html,/<button disabled="">Save computer/);
  assert.match(html,/C:\\ProgramData\\synergy/);
  assert.match(html,/value="saved.example"/);
  assert.match(html,/Public network monitoring remains available/);
  const monitor=renderToStaticMarkup(settings(observed('windows'),'monitor'));
- assert.match(monitor,/<button>Save monitor-only mode/);
+ assert.match(monitor,/<button>Save view only/);
  assert.match(monitor,/node keeps running/);
  const mac=renderToStaticMarkup(settings(observed('macos')));
  assert.match(mac,/\/Library\/Application Support\/synergy/);
- assert.match(mac,/<button[^>]*aria-pressed="true"[^>]*>[\s\S]*?Remote machine/);
- assert.match(mac,/<button>Save validator target/);
+ assert.match(mac,/<button[^>]*aria-pressed="true"[^>]*>[\s\S]*?Another computer/);
+ assert.match(mac,/<button>Save computer/);
 });

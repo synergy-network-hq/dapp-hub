@@ -1,4 +1,7 @@
 import {WorkspaceSetup,WorkspaceMonitoring} from './WorkspaceTasks.jsx';
+import {publicActivity,appendActivity} from './network-activity.js';
+import {ValidatorProfile} from './ValidatorProfile.jsx';
+import {ActivityPanel} from './ActivityPanel.jsx';
 import {WorkspaceOverview} from './WorkspaceOverview.jsx';
 import {WorkspaceDisclosure,WorkspaceCard,WorkspaceButton,WorkspaceIcon} from './WorkspaceUI.jsx';
 import {RpcReadiness} from './RpcReadiness.jsx';
@@ -118,7 +121,7 @@ export function NodeNetworkApp(){
   return readNodeNetwork(read,profile,signal);
  },nodeNetworkObservationScope(profile,permitted));
  const validators=useResource(async signal=>{
-  if(!indexAvailable)return null;
+  if(!indexAvailable||Number(profile.chainId)===9969)return null;
   const data=await readAtlasValidators('validators?limit=100',signal);
   return {data,updatedAt:Date.now()};
  },monitorScope);
@@ -150,17 +153,38 @@ export function NodeNetworkApp(){
   return readValidatorRecord(rpc, rpcValidatorRecordObservation, profile, address, signal,
    () => !n.recoverySuspended && n.permit('node','readNetwork'));
  }
- const refreshPublic=()=>{live.reload();if(indexAvailable)validators.reload();processing.reload();};
- const refreshing=live.loading||(indexAvailable&&validators.loading);
- return <NodeNetworkPanelFrame section={section} onSectionChange={navigateSection} statusLabel={live.loading?'Checking observation network':live.error?'Observation network error':'Public network observed'} statusTone={live.data?'blue':'gray'} onRefresh={refreshPublic} refreshing={refreshing} nodeLabel={!targetSettings.snapshot?'Target settings need review':!target?'Choose a machine':target.kind==='local'?'This machine':`${target.host}:${target.port||22}`} headerActions={<div className="native-actions"><label>Observation network<select className="scenario-select" aria-label="NodeNetwork observation network" value={profile.id} disabled={switchingNetwork} onChange={e=>selectNetwork(e.target.value)}>{n.endpoints.map(p=><option key={p.id} value={p.id} disabled={p.disabled}>{p.name} · {p.chainId}{p.disabled ? " · Coming soon" : ""}</option>)}</select></label><button disabled={refreshing} onClick={refreshPublic}>Refresh NodeNetwork</button></div>} statusItems={[{label:'Target root',value:target?.root||'No target selected'},{label:'Observation network',value:profile.name},{label:'Chain ID',value:profile.chainId},{label:'Enrollment policy',value:'Not verified'}]}>
+ const currentNetwork=indexAvailable && Number(profile.chainId)===9969 && !n.recoverySuspended;
+ const summary=currentNetwork&&!n.snapshot?.indexStale&&!n.snapshot?.indexError?n.snapshot?.indexData:null;
+ const head=currentNetwork&&!n.snapshot?.error&&n.snapshot?.rpcData?.rpcEndpoint===profile.rpc?n.snapshot.rpcData.latestBlock:null;
+ const pageKey=JSON.stringify([monitorScope,currentNetwork,profile.nic,profile.profileSet]);
+ const history=useRef({key:null,rows:[]});
+ const activity=useResource(async signal=>{
+  if(!currentNetwork){history.current={key:null,rows:[]};return null;}
+  const incoming=publicActivity(await atlas('blocks',{signal}),profile);
+  signal.throwIfAborted();
+  const old=history.current.key===pageKey?history.current.rows:[];
+  const rows=incoming.length?appendActivity(old,incoming):[];
+  history.current={key:pageKey,rows};
+  return rows;
+ },JSON.stringify([pageKey,n.snapshot?.indexUpdatedAt]));
+ const refreshPublic=()=>{
+  live.reload();if(indexAvailable)validators.reload();processing.reload();
+  if(currentNetwork)n.refresh();
+  if(!currentNetwork||!n.settings?.autoRefresh||activity.error)activity.reload();
+ };
+ const refreshing=live.loading||activity.loading||Boolean(currentNetwork&&n.snapshot?.indexLoading);
+ const controls=target&&targetSupported&&tab&&tab!=='Network'&&tab!=='Settings'&&<WorkspaceDisclosure title="Native node operations" description="Inspect first, then review each operation against the exact target. Uncertain outcomes require reconciliation." open={tab==='Management'||gatewaySelected}><NodeController key={`${JSON.stringify(target)}:${permitted}:${sentryRecoveryEnabled?JSON.stringify(selectedNetwork):'public'}`} target={target} form={gatewaySelected?gatewayDraft:form} setForm={gatewaySelected?setGatewayDraft:setForm} networkProfile={sentryRecoveryEnabled?selectedNetwork:undefined} permitted={permitted} tab={tab} master={master} localSupported={hostControl.local} operatorCredentialSupported={local.data?.platform==='macos'} onOpenDiagnostics={()=>setSection('logs')}
+   selectedChainId={profile.chainId} onSelectTarget={targetSettings.selectTarget} targetScopeCurrent={targetScopeCurrent}/></WorkspaceDisclosure>;
+ return <NodeNetworkPanelFrame section={section} onSectionChange={navigateSection} statusLabel={live.loading?'Checking observation network':live.error?'Observation network error':'Public network observed'} statusTone={live.data?'blue':'gray'} onRefresh={refreshPublic} refreshing={refreshing} nodeLabel={!targetSettings.snapshot?'Target settings need review':!target?'Choose a machine':target.kind==='local'?'This machine':`${target.host}:${target.port||22}`} headerActions={<div className="native-actions"><label><span className="nn-only-reader">Observation network</span><select className="scenario-select" aria-label="NodeNetwork observation network" value={profile.id} disabled={switchingNetwork} onChange={e=>selectNetwork(e.target.value)}>{n.endpoints.map(p=><option key={p.id} value={p.id} disabled={p.disabled}>{p.name} · {p.chainId}{p.disabled ? " · Coming soon" : ""}</option>)}</select></label></div>} statusItems={[{label:'Target root',value:target?.root||'No target selected'},{label:'Observation network',value:profile.name},{label:'Chain ID',value:profile.chainId},{label:'Enrollment policy',value:'Not verified'}]}>
   {section==='settings'&&<TargetSettings selection={targetSettings} local={local}/>}
+  {currentNetwork&&['settings','operations'].includes(section)&&<ValidatorProfile key={pageKey} canRead={()=>!n.recoverySuspended&&n.permit('node','readNetwork')}/>}
   {section==='settings'&&<NetworkProvisioning profiles={networkProvisioning} target={target} openGatewaySetup={sentryRecoveryEnabled?openGatewaySetup:undefined}/>}
 
   <ErrorMessage error={networkError}/>
   <PublicNodeWorkspace profile={['overview','settings'].includes(section)?null:selectedNetwork}>
   {sentryRecoveryEnabled&&section==='operations'&&rpcSetupTab&&<nav aria-label="Engineering target setup">{['Management',rpcSetupTab].map(value=><button type="button" key={value} aria-pressed={operationsTab===value} onClick={()=>setOperationsTab(value)}>{value}</button>)}</nav>}
   {section==='operations'&&<div className="workspace-task-intro"><WorkspaceIcon name="server" size={28}/><div><strong>{target?target.kind==='local'?'This computer':`${target.host}:${target.port||22}`:'No machine selected'}</strong><p>Inspect the exact target below before reviewing service, identity or VPN operations.</p></div><WorkspaceButton onClick={()=>navigateSection('settings')}>Target settings</WorkspaceButton></div>}
-  {section==='performance'?<><SavedValidatorPerformance permitted={permitted}/><NodeNetworkPanelCard title="Validator performance telemetry">
+  {section==='performance'?<><ActivityPanel {...{activity,onRefresh:refreshPublic,refreshing}}/><SavedValidatorPerformance permitted={permitted}/><NodeNetworkPanelCard title="Validator performance telemetry">
    <p>Logs &amp; Diagnostics can read an enrolled controller's service counters and storage snapshot. Managed telemetry history and duty timing require a supported telemetry interface.</p>
    <button onClick={()=>setSection('logs')}>Open Logs &amp; Diagnostics</button>
    <p>Use public validator lookup in Overview to review attributed Atlas blocks and their receipt time.</p>
@@ -173,7 +197,7 @@ export function NodeNetworkApp(){
    <HistoricalArtifactReview><AuthorityRecoveryReview form={form} permitted={inspectMasterPermitted} canRead={()=>!n.recoverySuspended&&n.permit('node','readNetwork')}/></HistoricalArtifactReview>
    </WorkspaceDisclosure>
    <Troubleshooter key={JSON.stringify([profile.id,profile.rpc,profile.chainId,permitted])} profile={profile} permitted={permitted} local={local} live={live} hasTarget={Boolean(target)} targetSettingsReadable={Boolean(targetSettings.snapshot)} onOpenMonitoring={()=>setSection('monitoring')} onOpenSettings={()=>setSection('settings')}/>
-  </>:tab==='Network'?<WorkspaceOverview observation={live} permitted={permitted} target={target} profile={profile} onNavigate={navigateSection} onRefresh={refreshPublic}>
+  </>:tab==='Network'?<WorkspaceOverview {...{head,summary,activity,refreshing}} observation={live} permitted={permitted} target={target} profile={profile} onNavigate={navigateSection} onRefresh={refreshPublic}>
    <WorkspaceDisclosure title="Public network details" description="Review source identity, processing context and detailed RPC observations.">
    {profile.id===CANARY_PROFILE.id&&<Card title="Pinned Canary processing context"><Resource value={processing}>{value=>value&&<Detail data={value}/>}</Resource><p>Network and Genesis checks apply to gateway reads. This is not validator eligibility or release approval.</p></Card>}
    <Card title="Observation sources">
@@ -184,28 +208,28 @@ export function NodeNetworkApp(){
    </Card>
    {Number(profile.chainId)===9969?<Card title="Core gateway"><Resource value={live}>{data=><Detail data={{reportedHeight:data.reportedHeight,genesis:data.reportedNetwork.genesis,incarnation:data.reportedNetwork.incarnation}}/>}</Resource></Card>:profile.id===CANARY_PROFILE.id?<CanaryRuntime observation={live} permitted={permitted&&!n.recoverySuspended}/>:<RpcReadiness profile={profile} permitted={permitted&&!n.recoverySuspended} canRead={()=>!n.recoverySuspended&&n.permit('node','readNetwork')}/>}
    <NetworkComparison profile={profile} profiles={profile.alternateRpc?[...n.endpoints,{...profile,id:profile.id+'-secondary',rpc:profile.alternateRpc,name:profile.name+' · Alternate Core'}]:n.endpoints} permitted={permitted} onOpenEndpoints={()=>n.navigate('network/endpoints')}/>
-   <div className="node-read-monitor"><Card title="Public validator index">
+   {Number(profile.chainId)!==9969&&<div className="node-read-monitor"><Card title="Public validator index">
     {indexAvailable ? <Resource value={validators}>{value=><><SourceAge updatedAt={value.updatedAt}/><ValidatorMonitor data={value.data}/></>}</Resource>
      : <p>{permitted?'Select the canonical Synergy Testnet RPC to view the Atlas validator index.':'Allow NodeNetwork public-network reads in Security & permissions.'}</p>}
-   </Card></div>
+   </Card></div>}
    {permitted&&Number(profile.chainId)===1266&&<div className="node-read-monitor">
     <NodeWatchlist key={monitorScope} data={validators.data?.data} updatedAt={validators.data?.updatedAt} readValidator={indexAvailable?lookupValidator:null} readActiveListing={lookupActiveListing} readValidatorBlock={indexAvailable?lookupValidatorBlock:null}/>
    </div>}
    <p className="native-source">Public RPC observations from {profile.rpc}. These observations do not authenticate a provisioning target or approve enrollment.</p>
    <Resource value={live}>{data=><div className="native-grid"><Card title="Chain"><SourceAge updatedAt={data.chainReceivedAt} source="Selected public RPC chain-status read"/><Detail data={{network:profile.name,chainId:data.chain.chain_id,ready:data.chain.ready,lifecycle:data.chain.lifecycle,checkedAt:new Date(data.checkedAt).toLocaleString()}}/></Card>{['node','posy','sync'].map(name=><Card key={name} title={{node:'RPC node',posy:'PoSy consensus',sync:'Synchronization'}[name]}>{data.errors[name]?<ErrorMessage error={data.errors[name]}/>:<><SourceAge updatedAt={data.receivedAt?.[name]} source={`Selected public RPC ${name} observation`}/><Detail data={data.observations[name]}/></>}</Card>)}</div>}</Resource>
-  </WorkspaceDisclosure></WorkspaceOverview>:tab==='Validator setup'?<WorkspaceSetup><TargetSettings selection={targetSettings} local={local}/>
+  </WorkspaceDisclosure></WorkspaceOverview>:tab==='Validator setup'?<WorkspaceSetup {...{target,profile,permitted,controls}} onNavigate={navigateSection} openWallet={()=>n.navigate('wallet')}><TargetSettings selection={targetSettings} local={local}/>
    <WorkspaceDisclosure title="Choose a node role" description="Available roles come from the reviewed master; unsupported roles stay unavailable." open>
    <Card title="Node roles"><ul className="node-role-catalog">{publicCreationRoles(nodeRoleCatalog(master?.roleCatalog)).map(role=><li key={role.id}><strong>{role.label}</strong><span>{role.description}</span>{role.id==='validator'?<small>Guided setup below. Requires admission and target authorization.</small>:<small>Provisioning is unavailable.</small>}</li>)}</ul></Card>
    </WorkspaceDisclosure>
-   <WorkspaceDisclosure title="Prepare a validator" description="Save a draft, review the exact package and confirm the installation prerequisites." open>
-   <ValidatorIdentityReview permitted={inspectMasterPermitted} canRead={()=>!n.recoverySuspended&&n.permit('node','readNetwork')}
+   <WorkspaceDisclosure title="Check your public identity" description="Verify your validator address on this computer." open>
+   <ValidatorIdentityReview profileEnabled={currentNetwork} permitted={inspectMasterPermitted} canRead={()=>!n.recoverySuspended&&n.permit('node','readNetwork')}
     registrationStatus={Number(profile.chainId)===9969&&!local.loading&&!local.error?local.data?.validatorRegistration:null}/>
-   <ValidatorRegistration key={monitorScope} permitted={permitted} testnet={Number(profile.chainId)===1266} readRecord={lookupValidatorRecord}/>
-   <Card title="Provisioning draft"><p>Prepare package and network references before choosing a host. A saved draft is local presentation data, not a signed plan, approval or queued job. It never resumes an operation automatically.</p>{[['release_id','Approved release ID'],['manifest_sha256','Approved manifest SHA-256'],['network_id','Approved network incarnation'],['chain_id','Approved chain ID'],['node_name','Validator node name']].map(([key,label])=><label key={key}>{label}<input value={form[key]} maxLength={128} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={event=>{setForm({...form,[key]:event.target.value});setDraftNotice('');}}/></label>)}<p>Draft input checks validate formatting only. They do not approve the release, network, enrollment, host prerequisites or execution.</p><ul aria-label="Provisioning draft input checks">{provisioningChecks(form).map(check=><li key={check.field}>{check.label}: {check.valid?'Format accepted; approval not verified':check.message}</li>)}</ul><button onClick={()=>{try{if(savedDraft.error)throw Error(savedDraft.error);const saved=saveProvisioningDraft(form,savedDraft.raw);setSavedDraft({...saved,error:''});setDraftError('');setDraftNotice('Draft saved on this device. No host or operation was authorized.');}catch(error){setDraftNotice('');setDraftError(String(error?.message||'Draft could not be saved. Your edits and the prior saved record are retained.'));}}}>Save provisioning draft</button><p>Replacing your draft below discards the unsaved field values and reads the saved local copy. It does not choose a host or resume work.</p><button onClick={()=>{try{const saved=readProvisioningSnapshot();setSavedDraft({...saved,error:''});setForm(saved.form);setDraftError('');setDraftNotice('Saved copy loaded. No operation was resumed.');}catch(error){setDraftNotice('');setDraftError(String(error?.message||'Saved copy unavailable. Your draft is retained.'));}}}>Replace draft with saved copy</button><ErrorMessage error={draftError}/>{draftNotice&&<p role="status">{draftNotice}</p>}</Card>
+   {Number(profile.chainId)===1266&&<ValidatorRegistration key={monitorScope} permitted={permitted} testnet={Number(profile.chainId)===1266} readRecord={lookupValidatorRecord}/>}
+   <details><summary>Advanced installation details</summary><Card title="Provisioning draft"><p>Prepare package and network references before choosing a host. A saved draft is local presentation data, not a signed plan, approval or queued job. It never resumes an operation automatically.</p>{[['release_id','Approved release ID'],['manifest_sha256','Approved manifest SHA-256'],['network_id','Approved network incarnation'],['chain_id','Approved chain ID'],['node_name','Validator node name']].map(([key,label])=><label key={key}>{label}<input value={form[key]} maxLength={128} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={event=>{setForm({...form,[key]:event.target.value});setDraftNotice('');}}/></label>)}<p>Draft input checks validate formatting only. They do not approve the release, network, enrollment, host prerequisites or execution.</p><ul aria-label="Provisioning draft input checks">{provisioningChecks(form).map(check=><li key={check.field}>{check.label}: {check.valid?'Format accepted; approval not verified':check.message}</li>)}</ul><button onClick={()=>{try{if(savedDraft.error)throw Error(savedDraft.error);const saved=saveProvisioningDraft(form,savedDraft.raw);setSavedDraft({...saved,error:''});setDraftError('');setDraftNotice('Draft saved on this device. No host or operation was authorized.');}catch(error){setDraftNotice('');setDraftError(String(error?.message||'Draft could not be saved. Your edits and the prior saved record are retained.'));}}}>Save provisioning draft</button><p>Replacing your draft below discards the unsaved field values and reads the saved local copy. It does not choose a host or resume work.</p><button onClick={()=>{try{const saved=readProvisioningSnapshot();setSavedDraft({...saved,error:''});setForm(saved.form);setDraftError('');setDraftNotice('Saved copy loaded. No operation was resumed.');}catch(error){setDraftNotice('');setDraftError(String(error?.message||'Saved copy unavailable. Your draft is retained.'));}}}>Replace draft with saved copy</button><ErrorMessage error={draftError}/>{draftNotice&&<p role="status">{draftNotice}</p>}</Card>
    <Card title="Standardized validator installation">{!target&&<p>Host selection remains deferred.</p>}<p>Every validator must use the same qualified master package. Its identity, APQE custody, authenticated network configuration, blockchain data, recovery material and update staging belong inside /opt/synergy.</p><ol><li>Authenticate the operator, target host and approved release.</li><li>Check host prerequisites and installation isolation.</li><li>Provision independent APQE role keys into local custody.</li><li>Verify authenticated Genesis, membership and transport authority.</li><li>Install through the shared lifecycle and verify restart, synchronization and finality.</li></ol></Card>
    <InstallationDraftReview form={form}/>
    <OperatorPublicKeyReview target={target} permitted={permitted&&!n.recoverySuspended} canRead={()=>!n.recoverySuspended&&n.permit('node','readNetwork')&&(!target||targetScopeCurrent())}/>
-   </WorkspaceDisclosure>
+   </details></WorkspaceDisclosure>
    <WorkspaceDisclosure title="Advanced identity and saved evidence" description="Optional historical file reviews do not grant operation authority.">
    <HistoricalArtifactReview><SavedControllerPolicy form={form} permitted={permitted&&!n.recoverySuspended} canRead={()=>!n.recoverySuspended&&n.permit('node','readNetwork')}/></HistoricalArtifactReview>
    <HistoricalArtifactReview><SavedInstallationReceipt form={form} permitted={permitted&&!n.recoverySuspended} canRead={()=>!n.recoverySuspended&&n.permit('node','readNetwork')}/></HistoricalArtifactReview>
@@ -214,7 +238,7 @@ export function NodeNetworkApp(){
     action={<button disabled={!permitted} onClick={()=>setSection('monitoring')}>Review saved preflight evidence</button>}/>}
    {!target&&<IdentityPreflight permitted={permitted} canReviewFiles={()=>!n.recoverySuspended&&n.permit('node','readNetwork')}/>}
    </WorkspaceDisclosure>
-   <WorkspaceDisclosure title="Master package and host compatibility" description="Inspect the approved software and local runtime support.">
+   <WorkspaceDisclosure title="Software compatibility" description="Check a release before you install it." open>
    <MasterReview permitted={inspectMasterPermitted} reviewing={reviewing} master={master} error={masterError} onInspect={reviewMaster}/>
    <Card title="Local runtime compatibility"><Resource value={local}>{data=>data?<Detail data={data}/>:<p>No host inspection was returned.</p>}</Resource></Card>
 
@@ -244,8 +268,7 @@ export function NodeNetworkApp(){
   {tab==='Management'&&!target&&<WorkspaceDisclosure title="Identity and custody observations"><CustodyStatus onOpenHistory={()=>setSection('logs')}/></WorkspaceDisclosure>}
   {(tab==='Management'||section==='logs')&&<WorkspaceDisclosure title="Operation history" description="Original requests and uncertain outcomes remain available for reconciliation."><RequestHistory permitted={permitted} target={target} targetScopeCurrent={targetScopeCurrent}/></WorkspaceDisclosure>}
   {target&&tab&&tab!=='Network'&&!targetSupported&&<Card title="Target management unavailable"><p>{hostControl.message}</p><p>The saved target is retained. No target operation was resumed.</p></Card>}
-  {target&&targetSupported&&tab&&tab!=='Network'&&tab!=='Settings'&&<WorkspaceDisclosure title="Native node operations" description="Inspect first, then review each operation against the exact target. Uncertain outcomes require reconciliation." open={tab==='Management'||gatewaySelected}><NodeController key={`${JSON.stringify(target)}:${permitted}:${sentryRecoveryEnabled?JSON.stringify(selectedNetwork):'public'}`} target={target} form={gatewaySelected?gatewayDraft:form} setForm={gatewaySelected?setGatewayDraft:setForm} networkProfile={sentryRecoveryEnabled?selectedNetwork:undefined} permitted={permitted} tab={tab} master={master} localSupported={hostControl.local} operatorCredentialSupported={local.data?.platform==='macos'} onOpenDiagnostics={()=>setSection('logs')}
-   selectedChainId={profile.chainId} onSelectTarget={targetSettings.selectTarget} targetScopeCurrent={targetScopeCurrent}/></WorkspaceDisclosure>}
+  {section!=='setup'&&controls}
   </PublicNodeWorkspace>
  </NodeNetworkPanelFrame>;
 }

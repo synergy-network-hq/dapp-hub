@@ -1,5 +1,78 @@
-import {Children,cloneElement,useState} from 'react';
-import {WorkspaceButton,WorkspaceCard,WorkspaceDisclosure,WorkspaceIcon,WorkspaceMetric} from './WorkspaceUI.jsx';
-const steps=[['Your machine','Choose the exact machine','Save a local or remote target. Saving does not contact it.'],['Node role','Choose your node role','Review available roles and their actual prerequisites.'],['Software & identity','Prepare your validator','Review release references and save your local draft.'],['Saved evidence','Review identity evidence','Historical files do not authorize installation or prove current health.'],['Compatibility','Review the master package','Inspect the approved software and host compatibility before native review.']];
-export function WorkspaceSetup({children}){const[step,setStep]=useState(0);const panels=Children.toArray(children);return <div className="wf-layout"><aside className="wf-rail card"><div className="wf-rail-summary"><strong>Your setup journey</strong><span>Review steps · approval tracked by native operations</span></div><nav className="wf-steps" aria-label="Setup steps">{steps.map(([label],i)=><button type="button" key={label} className={`wf-step ${step===i?'active':''}`} aria-current={step===i?'step':undefined} onClick={()=>setStep(i)}><span className="wf-step-number">{i+1}</span><span>{label}</span>{step===i&&<i className="wf-step-current"/>}</button>)}</nav><div className="wf-rail-bottom"><span><WorkspaceIcon name="shield"/></span><strong>You stay in control</strong><p>Machine access, node identity and each native approval remain separate.</p></div></aside><section className="wf-main card"><header className="wf-main-header"><div><span className="eyebrow">REVIEW {step+1} OF {steps.length}</span><h2>{steps[step][1]}</h2><p>{steps[step][2]}</p></div><span className="wf-step-count">{String(step+1).padStart(2,'0')}<span>/05</span></span></header><div className="wf-main-body">{panels.map((panel,i)=><div key={i} hidden={step!==i}>{panel.type===WorkspaceDisclosure?cloneElement(panel,{open:true}):panel}</div>)}</div><div className="wf-footer"><WorkspaceButton disabled={step===0} onClick={()=>setStep(step-1)}>Back</WorkspaceButton><span className="small muted">Navigation does not complete or authorize a step.</span><WorkspaceButton variant="primary" disabled={step===steps.length-1} onClick={()=>setStep(step+1)}>Continue review</WorkspaceButton></div></section></div>}
-export function WorkspaceMonitoring({target,permitted,onNavigate}){return <div className="workspace-monitoring"><div className="notice notice-amber"><WorkspaceIcon name="alert"/><div><strong>{!permitted?'Network read permission required':!target?'Choose a machine to monitor':'Current target health needs inspection'}</strong><p>Saved observations and public RPC data do not establish the managed node’s current state.</p></div></div><div className="grid-4">{[['Node service','server'],['VPN connection','network'],['Identity & custody','shield'],['Synchronization','refresh']].map(([label,icon])=><WorkspaceMetric key={label} label={label} value="—" detail="Not currently verified" icon={icon}/>)}</div><div className="workspace-monitor-grid"><WorkspaceCard title="What needs attention"><div className="workspace-empty"><WorkspaceIcon name="activity" size={32}/><strong>No current managed health observation</strong><p>Inspect the authenticated controller below. An unavailable observation is not a failed node.</p></div></WorkspaceCard><WorkspaceCard title="Next steps"><div className="workspace-next-action"><WorkspaceIcon name="server"/><div><strong>{target?'Review the exact target':'Choose your machine'}</strong><p>{target?'Native controls below retain their original target and permission checks.':'Save a target before requesting authenticated host observations.'}</p></div></div><WorkspaceButton onClick={()=>onNavigate(target?'operations':'settings')}>{target?'Open my node':'Target settings'}</WorkspaceButton><WorkspaceButton onClick={()=>onNavigate('logs')}>Open diagnostics</WorkspaceButton></WorkspaceCard></div></div>}
+import {Children,useRef,useState} from 'react';
+import {WorkspaceIcon as Icon} from './WorkspaceUI.jsx';
+
+const steps=[
+ ['server','Your machine','Choose a computer','Use a computer you control that can stay online. You can also just follow the network.'],
+ ['download','Installation','Check your software','Review the software and the space it needs. If you already have a validator, inspect it before making changes.'],
+ ['key','Identity','Protect your validator','Keep your private keys on your computer. You can check your public identity here without sharing a password.'],
+ ['wallet','Registration & bond','Register with your Wallet','Registration links your Wallet to your validator. Your bond is a separate decision.'],
+ ['activity','Participation','Follow your progress','See what happens after registration and where to check on your validator.']
+];
+const stages=[
+ ['Installation','Portal checks the package and installs the software on your computer.'],
+ ['Registration','Your Wallet authorizes the link to your validator.'],
+ ['Bond','Your Wallet locks the required funds once.'],
+ ['Private connection','The node connects to the validator network automatically.'],
+ ['Network access','The node checks that it can reach the services it needs.'],
+ ['Catching up','Your node downloads and verifies the latest network data.'],
+ ['Diagnostics','Health checks continue in the background without delaying membership.'],
+ ['Membership','The network records when your validator can start voting.'],
+ ['Active validation','Your node begins carrying out its assigned duties.']
+];
+
+export function WorkspaceMonitoring({target,permitted,onNavigate}){
+ return <section className="nn-card nn-path">
+  <header><h2>How validation works</h2></header>
+  <div className="nn-guidance"><Icon name="info"/><div><strong>{!permitted?'Public reads are off':!target?'No computer selected':'Check your computer for current progress'}</strong>
+   <p>This guide describes the process. A network connection alone doesn’t mean you’re voting.</p></div></div>
+  <ol>{stages.map(([name,text],i)=><li key={name}><span>{i+1}</span><div><strong>{name}</strong><p>{text}</p></div></li>)}</ol>
+  <div className="nn-actions"><button className="nn-action" onClick={()=>onNavigate(target?'operations':'setup')}>{target?'Inspect my node':'Set up a validator'}<Icon name="chevron" size={16}/></button>
+  {target&&<button className="nn-link" onClick={()=>onNavigate('logs')}>View activity</button>}</div>
+ </section>;
+}
+
+export function WorkspaceSetup({children,target,profile,permitted,onNavigate,controls,openWallet}){
+ const [step,setStep]=useState(0), heading=useRef(null);
+ const [machine,roles,identity,history,software]=Children.toArray(children);
+ const testnet=Number(profile?.chainId)===9969;
+ function go(next){
+  setStep(next);
+  requestAnimationFrame(()=>{
+   heading.current?.focus({preventScroll:true});
+   heading.current?.closest('.main-content')?.scrollTo({top:0});
+  });
+ }
+ return <div className="wf-layout nn-guide">
+  <aside className="wf-rail card">
+   <div className="nn-rail-intro"><span className="nn-kicker">Setup guide</span><strong>Validator</strong><small>{profile?.name} · {profile?.chainId}</small></div>
+   <nav className="wf-steps" aria-label="Setup steps">{steps.map(([icon,label],i)=>
+    <button type="button" key={label} className={'wf-step '+(step===i?'active':'')} aria-current={step===i?'step':undefined} onClick={()=>go(i)}>
+     <Icon name={icon} size={18}/><span>{label}</span>{step===i&&<Icon name="chevron" size={15}/>}
+    </button>)}</nav>
+   <div className="nn-rail-note"><Icon name="shield"/><p>Only approve actions you recognize. Portal never needs your recovery phrase.</p></div>
+  </aside>
+  <section className="wf-main card">
+   <header className="nn-stephead"><div className="nn-stepmeter" aria-hidden="true">{steps.map((s,i)=><i key={s[1]} className={step===i?'here':''}/>)}</div>
+    <div className="nn-kicker">Guide · {step+1} of {steps.length}</div><h2 ref={heading} tabIndex={-1}>{steps[step][2]}</h2><p>{steps[step][3]}</p></header>
+   <div className="wf-main-body">
+    <div hidden={step!==0}>{machine}<details><summary>About the validator role</summary>{roles}</details></div>
+    <div hidden={step!==1}>
+     {!target&&<div className="nn-guidance"><Icon name="server"/><div><strong>Choose a computer for installation</strong><p>You can review software without choosing one.</p><button className="nn-text" onClick={()=>go(0)}>Choose a computer</button></div></div>}
+     {software}{controls}
+    </div>
+    <div hidden={step!==2}>{identity}<details><summary>Previously saved files</summary>{history}</details></div>
+    <div hidden={step!==3}>
+     <div className="nn-bond"><Icon name="wallet" size={26}/><div><small>{testnet?'Testnet validator bond':'Selected network'}</small><strong>{testnet?'50,000 tSNRG':profile?.name}</strong></div></div>
+     {testnet?<><p>Registration comes first. The bond locks your own test tokens while you participate. Keep enough available to cover fees.</p>
+      <div className="nn-guidance"><Icon name="info"/><div><strong>Registration isn’t available in this build</strong>
+       <p>Portal can review your public identity. It can’t submit a new validator registration or lock a bond yet. Don’t send funds to an address to join.</p></div></div>
+      {openWallet&&<button className="nn-link" onClick={openWallet}>View my Wallet <Icon name="wallet" size={16}/></button>}</>:<p>Select Synergy Testnet 9969 in the network menu to review the community bond.</p>}
+    </div>
+    <div hidden={step!==4}><WorkspaceMonitoring {...{target,permitted,onNavigate}}/></div>
+   </div>
+   <div className="wf-footer"><button className="nn-link" disabled={!step} onClick={()=>go(step-1)}>Back</button>
+    <small>Changing pages never authorizes an action.</small>
+    <button className="nn-action" onClick={()=>step===steps.length-1?onNavigate('overview'):go(step+1)}>{step===steps.length-1?'Overview':'Next'}<Icon name="chevron" size={16}/></button></div>
+  </section>
+ </div>;
+}

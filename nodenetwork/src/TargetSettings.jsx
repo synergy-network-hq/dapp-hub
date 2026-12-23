@@ -60,7 +60,7 @@ export function useTargetSelection() {
    const saved = saveTargetSelection(draft, snapshot.raw);
    setDraft(targetSelectionDraft(saved.target));
    setSelection({snapshot: saved, target: saved.target, error: '',
-    notice: saved.target ? 'Validator target saved.' : 'Monitor-only mode saved on this device.',
+    notice: saved.target ? 'Validator computer saved.' : 'Monitor-only mode saved on this device.',
    });
   } catch (error) {
    setSelection(current => error instanceof TargetSelectionChanged
@@ -73,7 +73,7 @@ export function useTargetSelection() {
   if (!snapshot) throw Error('Reload the saved target selection before changing it.');
   const saved = saveTargetSelection(value, snapshot.raw);
   setDraft(targetSelectionDraft(saved.target));
-  setSelection({snapshot: saved, target: saved.target, error: '', notice: 'Validator target saved.'});
+  setSelection({snapshot: saved, target: saved.target, error: '', notice: 'Validator computer saved.'});
  }
 
  function targetIsCurrent() {
@@ -90,13 +90,14 @@ export function TargetSettings({selection, local}) {
  const localRoot = local.loading === false && !local.error && typeof local.data?.root === 'string'
   ? local.data.root : null;
  const monitorOnly = draft.kind === 'monitor';
- return <Card title="Validator target">
+ return <Card title="Validator computer">
+  <p className="nn-host-note">{local.loading?"Checking this computer…":compatibility.message}</p>
   <form onSubmit={event => {event.preventDefault(); save(compatibility);}}>
-   <fieldset className="workspace-machine-choices"><legend>Where will your node run?</legend><div className="wf-role-grid">{[
-    {kind:'local',label:'This computer',icon:'server',description:localRoot ? `The managed root for this platform is ${localRoot}.` : 'Run on the same machine as NodeNetwork.',supported:compatibility.local},
-    {kind:'remote',label:'Remote machine',icon:'cloud',description:'Manage a remote Linux host through its saved, authenticated SSH identity.',supported:compatibility.remote},
-    {kind:'monitor',label:'Monitor public network only',icon:'globe',description:'Observe the selected public endpoint without selecting or contacting a managed host.',supported:true},
-   ].map(mode=><button type="button" className={`wf-role ${draft.kind===mode.kind?'selected':''}`} aria-pressed={draft.kind===mode.kind} disabled={!mode.supported} key={mode.kind} onClick={()=>updateDraft('kind',mode.kind)}><span className="wf-role-top"><span className="wf-role-symbol"><WorkspaceIcon name={mode.icon}/></span><span className="wf-radio">{draft.kind===mode.kind&&<WorkspaceIcon name="check" size={13}/>}</span></span><strong>{mode.label}</strong><p>{mode.description}</p><span className="wf-role-note">{mode.supported?'Review before saving':'Unavailable on this platform'}</span></button>)}</div></fieldset>
+   <fieldset className="workspace-machine-choices"><legend>Where will your validator run?</legend><div className="wf-role-grid">{[
+    {kind:'local',label:'This computer',icon:'server',description:localRoot ? `Files stay in ${localRoot}.` : 'Run on the same machine as NodeNetwork.',supported:compatibility.local},
+    {kind:'remote',label:'Another computer',icon:'cloud',description:'Use a Linux server you already access over SSH.',supported:compatibility.remote},
+    {kind:'monitor',label:'View only',icon:'globe',description:'Explore the network without running a validator.',supported:true},
+   ].map(mode=><button type="button" className={`wf-role ${draft.kind===mode.kind?'selected':''}`} aria-pressed={draft.kind===mode.kind} disabled={!mode.supported} key={mode.kind} onClick={()=>updateDraft('kind',mode.kind)}><span className="wf-role-top"><span className="wf-role-symbol"><WorkspaceIcon name={mode.icon}/></span><span className="wf-radio">{draft.kind===mode.kind&&<WorkspaceIcon name="check" size={13}/>}</span></span><strong>{mode.label}</strong><p>{mode.description}</p><span className="wf-role-note">{mode.supported?'Available':'Unavailable here'}</span></button>)}</div></fieldset>
    {draft.kind === 'remote' && <>
     <label>Remote host
      <input aria-label="Remote validator host" value={draft.host} onChange={event => updateDraft('host', event.target.value)} placeholder="Hostname or IP address" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={253}/>
@@ -107,15 +108,15 @@ export function TargetSettings({selection, local}) {
    </>}
    {monitorOnly && target && <p>Saving monitor-only mode detaches the target from Portal. The node keeps running and submitted operations can still finish.</p>}
    <button disabled={!snapshot || (!monitorOnly && !(draft.kind==='local'?compatibility.local:draft.kind==='remote'&&compatibility.remote))}>
-    {monitorOnly ? 'Save monitor-only mode' : 'Save validator target'}
+    {monitorOnly ? 'Save view only' : 'Save computer'}
    </button>
   </form>
   <ErrorMessage error={error}/>
   {!snapshot && <><p>Load the saved choice to replace the current form and review it before saving.</p><button onClick={loadSavedChoice}>Load saved target choice</button></>}
   {notice && <p role="status">{notice}</p>}
-  <Detail data={{target: target?.kind === 'local' ? 'This machine' : target?.host ?? 'Host selection deferred', root: target?.root}}/>
-  <p>Managed targets require operator and host authentication and an approved release before installation.</p>
-  <p role="status">{compatibility.message}</p>
+  {target&&<Detail data={{target: target?.kind === 'local' ? 'This machine' : target?.host ?? 'Host selection deferred', root: target?.root}}/>}
+  <p>Saving a choice does not install software or start a node.</p>
+
   {local.error&&local.reload&&<button type="button" onClick={local.reload}>Check native platform compatibility again</button>}
  </Card>;
 }
