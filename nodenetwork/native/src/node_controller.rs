@@ -6,6 +6,17 @@ use std::{path::Path, process::Stdio, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub const ROOT: &str = "/opt/synergy";
+// The local roots match the platform masters and their native installers.
+// The existing remote controller continues to use the Linux installation root.
+pub(super) fn local_master_root(platform: &str) -> Option<&'static str> {
+    match platform {
+        "linux" => Some(ROOT),
+        "macos" => Some("/Library/Application Support/synergy"),
+        "windows" => Some(r"C:\ProgramData\synergy"),
+        _ => None,
+    }
+}
+
 const CONTROLLER: &str = "/opt/synergy/tmp/controller/controller.py";
 const LIMIT: u64 = 1_000_000;
 const REQUEST_LIMIT: usize = 16_384;
@@ -164,14 +175,39 @@ fn host_name(s: &str) -> bool {
 }
 impl Target {
     pub fn validate(&self) -> Result<(), String> {
-        if self.root != ROOT { return Err("Validator root must be /opt/synergy.".into()); }
-        if let Some(guest)=&self.guest {if self.kind!="remote"{return Err("Managed guests require an authenticated physical host".into())}guest.validate()?;}
-        match self.kind.as_str() {
-            "local" if self.host.is_none() && self.port.is_none() => Ok(()),
-            "remote" if self.host.as_deref().is_some_and(host_name) && self.port.is_none_or(|p| p>0) => Ok(()),
-            _ => Err("Choose this machine or an enrolled remote hostname without credentials or commands.".into()),
-        }
+        self.validate_for_platform(std::env::consts::OS)
     }
+
+    fn validate_for_platform(&self, platform: &str) -> Result<(), String> {
+        let expected_root = match self.kind.as_str() {
+            "local" if self.host.is_none() && self.port.is_none() =>
+                local_master_root(platform).ok_or("This platform has no prescribed local Synergy root.")?,
+            "remote" if self.host.as_deref().is_some_and(host_name) && self.port.is_none_or(|p| p>0) => ROOT,
+            _ => return Err("Choose this machine or an enrolled remote hostname without credentials or commands.".into()),
+        };
+        if self.root != expected_root {
+            return Err(format!("The selected target uses the managed root {expected_root}."));
+        }
+        if let Some(guest) = &self.guest {
+            if self.kind != "remote" {
+                return Err("Managed guests require an authenticated physical host".into());
+            }
+            guest.validate()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn require_local_controller(&self) -> Result<(), String> {
+        self.require_local_controller_for_platform(std::env::consts::OS, std::env::consts::ARCH)
+    }
+
+    fn require_local_controller_for_platform(&self, platform: &str, architecture: &str) -> Result<(), String> {
+        if self.kind == "local" && (platform, architecture) != ("linux", "x86_64") {
+            return Err("Local managed node operations require Linux x86_64. Choose a remote Linux target.".into());
+        }
+        Ok(())
+    }
+
     pub fn label(&self) -> String {
         if let Some(g)=&self.guest{return format!("Managed guest {} via {} · SSH port {}",g.guest_id,self.host.as_deref().unwrap_or("Unavailable"),self.port.unwrap_or(22))}
         if self.kind == "local" { "Local · this machine".into() }
@@ -182,9 +218,15 @@ impl Target {
         if let Some(guest)=&self.guest{value["guest"]=serde_json::to_value(guest).expect("public guest binding serialization");}value
     }
 }
+pub(super) fn internal_infrastructure_operation(operation: &str) -> bool {
+    ["gateway_", "sentry_", "legacy_gateway_", "legacy_sentry_"]
+        .iter()
+        .any(|prefix| operation.starts_with(prefix))
+}
+
 impl Request {
     pub fn validate(&self) -> Result<bool, String> {
-        if self.operation.starts_with("gateway_") || self.operation.starts_with("sentry_") || self.operation.starts_with("legacy_gateway_") || self.operation.starts_with("legacy_sentry_") { return Err("Internal Gateway/Sentry management is outside user NodeNetwork".into()); }
+        if internal_infrastructure_operation(&self.operation) { return Err("Internal Gateway/Sentry management is outside user NodeNetwork".into()); }
         if self.version != 1 { return Err("Unsupported controller protocol.".into()); }
         if matches!(self.operation.as_str(),"r1_identity_preview"|"r1_identity_generate") { return crate::r1_identity_creation::validate(self); }
         if self.operation=="r1_identity_status" { return crate::r1_identity_creation::validate_status(self); }
@@ -528,7 +570,7 @@ fn user_target_reply(reply:&Value)->Result<Value,&'static str>{
   if !names.insert(name)||!row.as_object().is_some_and(|r|r.len()==4&&["operation","kind","available","blocker"].iter().all(|k|r.contains_key(*k)))
    ||!matches!(row["kind"].as_str(),Some("read"|"mutation"))||!row["available"].is_boolean()
    ||!(row["blocker"].is_null()||row["blocker"].as_str().is_some_and(|s|s.len()<=512)){return Err(ERROR)}
-  if !["gateway_","sentry_","legacy_gateway_","legacy_sentry_"].iter().any(|prefix|name.starts_with(prefix)){user.push(row.clone())}
+  if !internal_infrastructure_operation(name){user.push(row.clone())}
  }
  if user.len()>128{return Err(ERROR)}
  let mut projected=reply.clone();projected["result"]["operations"]=Value::Array(user);Ok(projected)
@@ -1534,9 +1576,9 @@ pub(super) async fn execute_receipt_raw_locked(target:&Target,request:&Request,c
 
 async fn exchange(target:&Target,wire:&[u8],deadline:u64,control_dir:&Path,known_hosts:Option<&Path>,strict_receipt:bool,output_limit:u64) -> Result<Value,String> {
     target.validate()?;
+    target.require_local_controller()?;
     if !cfg!(unix) { return Err("This Portal platform has no qualified native controller transport.".into()); }
     let mut command = if target.kind=="local" {
-        if !cfg!(all(target_os="linux",target_arch="x86_64")) { return Err("Local validators require Linux x86_64. Select an enrolled remote Linux target.".into()); }
         let mut c=tokio::process::Command::new("/usr/bin/sudo");
         c.args(["-n","/usr/bin/python3","-I","-B",CONTROLLER]); c
     } else {
@@ -1620,8 +1662,29 @@ async fn exchange(target:&Target,wire:&[u8],deadline:u64,control_dir:&Path,known
             ("remote", Some("[2001:db8::1234]"), Some(2222), "433726808e53d3ae7fbb9b35a38fa8214484666ec661987f6e5ad3b74e81e91e"),
         ] {
             let target = Target{kind:kind.into(),host:host.map(String::from),port,root:ROOT.into(),guest:None};
-            assert!(target.validate().is_ok());
+            assert!(target.validate_for_platform("linux").is_ok());
             assert_eq!(format!("{:x}",Sha256::digest(target.journal_identity().to_string().as_bytes())), expected);
+        }
+    }
+
+    #[test]
+    fn local_targets_use_their_platform_master_and_remote_targets_keep_the_linux_root() {
+        for (platform, root) in [
+            ("linux", ROOT),
+            ("macos", "/Library/Application Support/synergy"),
+            ("windows", r"C:\ProgramData\synergy"),
+        ] {
+            let mut local = Target { kind: "local".into(), host: None, port: None, root: root.into(), guest: None };
+            assert!(local.validate_for_platform(platform).is_ok());
+            assert_eq!(local.require_local_controller_for_platform(platform, "x86_64").is_ok(), platform == "linux");
+            assert!(local.require_local_controller_for_platform(platform, "aarch64").is_err());
+            local.root.push_str("/../synergy");
+            assert!(local.validate_for_platform(platform).is_err());
+            let mut remote = host_target("validator.example", 22);
+            assert!(remote.validate_for_platform(platform).is_ok());
+            assert!(remote.require_local_controller_for_platform(platform, "aarch64").is_ok());
+            remote.root = "/Library/Application Support/synergy".into();
+            assert!(remote.validate_for_platform(platform).is_err());
         }
     }
 

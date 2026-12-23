@@ -1,4 +1,4 @@
-import {isTransactionIdentifier} from "../../../../../PortableSSD/02-Synergy-Network/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
+import {isTransactionIdentifier} from "../../../../../PortableSSD/02-Synergy-Network/30-Shared/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
 import {readProtocolObservation, rpcReadinessObservation, unsignedObservation} from '@synergy-network/dapp-data-view/protocol-observations';
 import {confirmReportedGenesis, genesisDigest} from './genesis-pin.js';
 import {validatorLookupAddress} from './validator-lookup.js';

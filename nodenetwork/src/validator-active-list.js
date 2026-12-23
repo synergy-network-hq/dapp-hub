@@ -1,26 +1,24 @@
-import {isNativeAddress} from "../../../../../PortableSSD/02-Synergy-Network/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
-import {validatorIdentityText} from './node-identity-text.js';
+import {validatorPresentation} from './node-identity-text.js';
 import {readProtocolObservation, rpcReadinessObservation} from '@synergy-network/dapp-data-view/protocol-observations';
 import {validatorLookupAddress} from './validator-lookup.js';
 import {confirmReportedGenesis, genesisDigest} from './genesis-pin.js';
 
-const listLimit = 512;
 const unsupported = 'The selected RPC returned an unsupported active validator list.';
 
 export function validatorActiveListing(value, address, receivedAt = Date.now()) {
- const expected = validatorLookupAddress(address);
- if (!Array.isArray(value) || value.length > listLimit) throw Error(unsupported);
+ const expected = validatorPresentation(address);
+ if (!Array.isArray(value)) throw Error(unsupported);
  const identities = new Set();
  for (const row of value) {
   if (!row || typeof row !== 'object' || Array.isArray(row) || row.status !== 'Active'
    || typeof row.address !== 'string' || row.address.trim() !== row.address) throw Error(unsupported);
   let identity;
-  try { identity = validatorIdentityText(row.address, {allowHistorical: !isNativeAddress(expected)}); }
+  try { identity = validatorPresentation(row.address); }
   catch { throw Error(unsupported); }
-  if (identities.has(identity)) throw Error(unsupported);
-  identities.add(identity);
+  if (identity.format !== expected.format || identities.has(identity.address)) throw Error(unsupported);
+  identities.add(identity.address);
  }
- return {address: expected, listed: identities.has(expected), count: identities.size, receivedAt};
+ return {address: expected.address, listed: identities.has(expected.address), count: identities.size, receivedAt};
 }
 
 export function readValidatorActiveListing(request, profile, address, signal) {

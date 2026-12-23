@@ -87,11 +87,13 @@ export function useTargetSelection() {
 export function TargetSettings({selection, local}) {
  const {target, draft, snapshot, updateDraft, loadSavedChoice, save, error, notice} = selection;
  const compatibility = hostCompatibility(local);
+ const localRoot = local.loading === false && !local.error && typeof local.data?.root === 'string'
+  ? local.data.root : null;
  const monitorOnly = draft.kind === 'monitor';
  return <Card title="Validator target">
   <form onSubmit={event => {event.preventDefault(); save(compatibility);}}>
    <fieldset className="workspace-machine-choices"><legend>Where will your node run?</legend><div className="wf-role-grid">{[
-    {kind:'local',label:'This computer',icon:'server',description:'Run on the same machine as NodeNetwork. Requires a qualified Linux x86_64 native controller.',supported:compatibility.local},
+    {kind:'local',label:'This computer',icon:'server',description:localRoot ? `The managed root for this platform is ${localRoot}.` : 'Run on the same machine as NodeNetwork.',supported:compatibility.local},
     {kind:'remote',label:'Remote machine',icon:'cloud',description:'Manage a remote Linux host through its saved, authenticated SSH identity.',supported:compatibility.remote},
     {kind:'monitor',label:'Monitor public network only',icon:'globe',description:'Observe the selected public endpoint without selecting or contacting a managed host.',supported:true},
    ].map(mode=><button type="button" className={`wf-role ${draft.kind===mode.kind?'selected':''}`} aria-pressed={draft.kind===mode.kind} disabled={!mode.supported} key={mode.kind} onClick={()=>updateDraft('kind',mode.kind)}><span className="wf-role-top"><span className="wf-role-symbol"><WorkspaceIcon name={mode.icon}/></span><span className="wf-radio">{draft.kind===mode.kind&&<WorkspaceIcon name="check" size={13}/>}</span></span><strong>{mode.label}</strong><p>{mode.description}</p><span className="wf-role-note">{mode.supported?'Review before saving':'Unavailable on this platform'}</span></button>)}</div></fieldset>

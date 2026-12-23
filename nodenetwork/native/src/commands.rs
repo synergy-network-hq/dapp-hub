@@ -398,13 +398,6 @@ pub async fn portal_nodenetwork_controller(window:tauri::WebviewWindow,app:tauri
   let result=node_bootstrap::repair_controller_ssh(window,app,target,request.parameters).await?;
   return Ok(serde_json::json!({"version":1,"ok":true,"result":result}));
  }
- if request.operation=="sentry_access" {
-  if request.version!=1 || !crate::gateway_admission::exact(&request.parameters,&[]){
-   return Err("Choose an exact native Sentry VPN review.".into());
-  }
-  let receipt=crate::sentry_vpn_access::configure(window,app,target).await?;
-  return Ok(serde_json::json!({"version":1,"ok":true,"result":receipt}));
- }
  let sentry_targets=crate::rpc_deployment::remove_sentry_selection(&mut request,&target)?;
  if request.operation.starts_with("treasury_send_"){return Err("Use the dedicated native ordinary treasury review and one-use dispatch route".into())}
  if matches!(request.operation.as_str(),"treasury_prepare"|"treasury_export"|"treasury_preflight"|"commissioning_observation"|"genesis_stage"|"genesis_stage_preflight"|"network_formation_prepare"|"network_formation_export"|"vpn_enroll"|"vpn_bind"|"vpn_retire"|"vpn_cancel_unused"|"vpn_unused_preflight"|"network_transport_prepare"|"network_transport_sign"|"network_transport_export"|"guest_preflight"|"guest_boot_diagnostics"|"guest_status"|"guest_create"|"guest_stop"|"guest_resume"|"guest_remove"){
@@ -481,6 +474,7 @@ pub async fn portal_nodenetwork_controller(window:tauri::WebviewWindow,app:tauri
   let directory=node_controller::control_directory(&app.path().home_dir().map_err(|_|"Operator home unavailable")?)?;
   return Ok(serde_json::json!({"version":1,"ok":true,"result":crate::operator_auth::status(&target,&directory).await?}));
  }
+ target.require_local_controller()?;
  if request.operation=="upgrade_native_preflight"{
   if !node_bootstrap::matches_builtin_release(request.parameters["release_id"].as_str().ok_or("Candidate release required")?,request.parameters["manifest_sha256"].as_str().ok_or("Candidate manifest required")?){return Err("Candidate probe needs an independently compiled package approval".into())}
   let directory=node_controller::control_directory(&app.path().home_dir().map_err(|_|"Operator home unavailable")?)?;
@@ -809,7 +803,7 @@ pub async fn portal_nodenetwork_bootstrap(window:tauri::WebviewWindow,app:tauri:
  if target.host.as_deref()==Some("167.86.83.83") || target.host.as_deref()==Some("synergy-devrpc") || network_profile.as_ref().and_then(|p|p["role"].as_str()).is_some_and(|r|matches!(r,"rpc_gateway"|"sentry")) { return Err("Internal infrastructure is outside user NodeNetwork".into()); }
  use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
  main_only(&window)?;target.validate()?;node_bootstrap::validate_operator(&operator)?;
- if target.kind=="local"&&!cfg!(all(target_os="linux",target_arch="x86_64")){return Err("Local bootstrap requires Linux x86_64; select a remote headless target.".into());}
+ target.require_local_controller()?;
  node_controller::Request{version:1,operation:"install_preflight".into(),parameters:parameters.clone()}.validate()?;
  if let Some(profile)=&network_profile {
   if !cfg!(debug_assertions)||target.kind!="remote"||target.guest.is_some()
@@ -959,14 +953,15 @@ pub async fn portal_nodenetwork_stage_signed_genesis(window:tauri::WebviewWindow
 pub async fn portal_nodenetwork_stage_authorization(window:tauri::WebviewWindow,app:tauri::AppHandle,target:node_controller::Target,operator:String,network_profile:Option<Value>,recover_gateway_controller:Option<bool>)->Result<Option<Value>,String>{
  use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
  main_only(&window)?;target.validate()?;node_bootstrap::validate_operator(&operator)?;
+ if network_profile.is_some() || recover_gateway_controller.unwrap_or(false) {
+  return Err("Internal Gateway/Sentry management is outside user NodeNetwork".into());
+ }
  let view=window.clone();let selected_target=target.clone();
  let directory=node_controller::control_directory(&app.path().home_dir().map_err(|_|"Operator home unavailable")?)?;
- let review_directory=directory.clone();
- let repair_controller=recover_gateway_controller.unwrap_or(false);
  let selected=tauri::async_runtime::spawn_blocking(move||{
   let Some(file)=view.dialog().file().set_parent(&view).set_title("Select the native authorization.json").add_filter("Engineering authorization",&["json"]).blocking_pick_file() else{return Ok(None)};
   let path=file.into_path().map_err(|_|"Select a local authorization document")?;
-  crate::operator_authorization::prepare(&path,&selected_target,network_profile.as_ref(),&review_directory,repair_controller).map(Some)
+  crate::operator_authorization::prepare(&path,&selected_target).map(Some)
  }).await.map_err(|_|"Authorization inspection did not finish")??;
  let Some(mut prepared)=selected else{return Ok(None)};
  let base=app.path().app_local_data_dir().map_err(|_|"Portal journal unavailable")?;
@@ -976,23 +971,9 @@ pub async fn portal_nodenetwork_stage_authorization(window:tauri::WebviewWindow,
   Some(crate::authorization_lifecycle::prepare_r1_stage(&base,&target,&operator,&mut prepared,&directory).await?)
  }else{None};
  let initial_request=node_controller::Request{version:1,operation:"authorization_stage".into(),parameters:serde_json::json!({"authorization_sha256":prepared.sha256})};
- if repair_controller {
-  let install=prepared.summary["requests"][0]["request_sha256"].as_str().ok_or("The original gateway installation request is missing")?;
-  if prepared.runtime_profile_sha256.is_none(){return Err("Choose the original approved managed gateway profile".into())}
-  request_journal::with_latest_success(&base,&target.journal_identity(),"gateway_install",|receipt|{
-   if receipt["request_sha256"]!=install{return Err("The selected approval differs from the original successful gateway installation".into())}Ok(())
-  })?;
- }
- let prepare_stage=!repair_controller && prepared.runtime_profile_sha256.is_some() && request_journal::with_latest_success(
-  &base,&target.journal_identity(),"authorization_stage",|receipt|Ok(receipt["request_sha256"]==initial_request.approval_id()),
- ).unwrap_or(false);
  let summary=prepared.summary.clone();
  let (title,button,scope)=if r1 {
   ("Authorize R1 validator key creation","Stage exact R1 creation scope", "Stage only the reviewed network-bound public inputs and one-use creation requests for the installed user validator. The independently approved release acceptance and actual NIC/Genesis verification are required before a grant is issued.")
- }else if repair_controller {
-  ("Repair the installed gateway controller","Verify and repair managed controller", "Verify the installed gateway and its consumed installation grant. Restore the managed controller from the authenticated master.")
- }else if prepare_stage {
-  ("Prepare the existing gateway stage","Verify and prepare staged gateway", "Verify the current authorization, unused installation grant, and package. Set owner-only execute permission on the authenticated staged binaries.")
  }else{
   ("Authorize exact engineering formation inputs","Stage approved scope once", "Stage the exact fixed-name inputs and expiring one-use requests inside /opt/synergy. Membership, stake and consensus authority require their own approval. Private VPN input stays outside the renderer.")
  };
@@ -1001,27 +982,14 @@ pub async fn portal_nodenetwork_stage_authorization(window:tauri::WebviewWindow,
  if !confirmed{return Ok(None)};
  if r1{crate::authorization_lifecycle::remember_r1_stage(&base,&target,&operator,&prepared)?;}
  else{crate::authorization_lifecycle::remember(&base,&target,&operator,&prepared)?;}
- // Verified mode preparation is idempotent and leaves the original grant
- // unchanged. Inspecting the target can reconcile an interrupted preparation.
- let dispatch=if prepare_stage||repair_controller {None}else{Some(request_journal::Dispatch::begin(
+ let dispatch=request_journal::Dispatch::begin(
   &base,&target.journal_identity(),"authorization_stage",&initial_request.canonical(),
- )?)};
- let response=if repair_controller {
-  crate::operator_authorization::repair_installed_gateway_controller(target,operator,prepared,&directory).await
- }else if prepare_stage {
-  crate::operator_authorization::prepare_existing_gateway_stage(target,operator,prepared,&directory).await
- }else{
-  crate::operator_authorization::execute(target,operator,prepared,&directory).await
- };
- let result=response.and_then(|reply|{
-  if prepare_stage&&reply["ok"]==true&&reply["result"]["gateway_stage_prepared"]!=true{return Err("Staged gateway preparation acknowledgement differs; inspect the target before another operation".into())}
-  if repair_controller&&reply["ok"]==true&&reply["result"]["gateway_controller_repaired"]!=true{return Err("The controller repair acknowledgement differs; inspect the installed gateway before another operation".into())}
+ )?;
+ let result=crate::operator_authorization::execute(target,operator,prepared,&directory).await.and_then(|reply|{
   if reply["ok"]==true&&(reply["result"]["schema"]!="nodenetwork-engineering-authorization-v1"||reply["result"]["sha256"]!=summary["sha256"]||reply["result"]["sequence"]!=summary["sequence"]||reply["result"]["applied"]!=true||reply["result"]["grants_recreated"]!=false){return Err("Target authorization receipt differs; inspect before further operations".into())}
   Ok(reply)
  });
- if let Some(dispatch)=dispatch {
-  dispatch.finish(&result).map_err(|_|"Authorization outcome could not be journaled; inspect the target and do not resend")?;
- }
+ dispatch.finish(&result).map_err(|_|"Authorization outcome could not be journaled; inspect the target and do not resend")?;
  if r1{
   if let Ok(reply)=&result{
    crate::authorization_lifecycle::finish_r1_stage(&base,&r1_target,summary["sha256"].as_str().ok_or("Missing exact R1 stage digest")?,reply)?;

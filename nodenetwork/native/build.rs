@@ -1,5 +1,5 @@
 fn main() {
-    let engine=std::env::var("SYNERGY_NODE_ENGINE_ROOT").unwrap_or_else(|_|"/Volumes/PortableSSD/02-Synergy-Network/01-Core-Protocol/node-platform/tools/linux-node".into());
+    let engine=std::env::var("SYNERGY_NODE_ENGINE_ROOT").unwrap_or_else(|_|"/Volumes/PortableSSD/02-Synergy-Network/10-Consensus/20-Repositories/testnet-9969/01-Core-Protocol/node-platform/tools/linux-node".into());
     let source=std::path::Path::new(&engine).join("bootstrap.py");
     assert!(source.is_file(),"Build requires canonical NodeNetwork bootstrap.py; set SYNERGY_NODE_ENGINE_ROOT to the qualified shared engine.");
     println!("cargo:rerun-if-env-changed=SYNERGY_NODE_ENGINE_ROOT");

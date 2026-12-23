@@ -1,6 +1,6 @@
 # dApp Hub contributor instructions
 
-Before every task, read `/Volumes/PortableSSD/02-Synergy-Network/AGENTS.md`.
+Before every task, read `/Volumes/PortableSSD/02-Synergy-Network/00-Catalog/AGENTS.md`.
 Stop if it is inaccessible. Delegated agents must read it too, including after
 compaction. Preserve its Aegis exemption; do not recreate removed global policy
 files or duplicate the canonical master.

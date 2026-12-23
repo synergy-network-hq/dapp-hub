@@ -53,6 +53,7 @@ import {OffboardingChecklist} from './Offboarding.jsx';
 import {TargetSettings, useTargetSelection} from './TargetSettings.jsx';
 import {hostCompatibility,hostTargetSupported} from './host-compatibility.js';
 import {NodeNetworkPanelFrame,NodeNetworkPanelCard} from "./NodeNetworkPanelFrame.jsx";
+import {readTestnetIdentity} from './genesis-pin.js';
 import {readNodeNetwork,provisioningChecks,nodeNetworkObservationScope} from './nodeNetwork.js';
 
 function HistoricalArtifactReview({children}) {
@@ -65,7 +66,9 @@ export function NodeNetworkApp(){
  const [savedDraft,setSavedDraft]=useState(()=>{try{return {...readProvisioningSnapshot(),error:''};}catch{return {form:emptyProvisioningDraft(),error:'Saved provisioning draft could not be read. Original storage is retained; saving is blocked until it is recovered.'};}});
  const [form,setForm]=useState(savedDraft.form),[draftError,setDraftError]=useState(savedDraft.error),[draftNotice,setDraftNotice]=useState('');
  const [master,setMaster]=useState(null),[masterError,setMasterError]=useState(''),[reviewing,setReviewing]=useState(false);
- const profile=n.endpoint;
+ const profile=n.endpoint.alternateRpc&&n.snapshot?.rpcData?.rpcEndpoint===n.endpoint.alternateRpc
+  ? {...n.endpoint,rpc:n.endpoint.alternateRpc,alternateRpc:n.endpoint.rpc}
+  : n.endpoint;
  const networkProvisioning = useNetworkProvisioning(target);
  const selectedNetwork = networkProvisioning.selected;
  const [operationsTab,setOperationsTab]=useState('Management');
@@ -85,7 +88,7 @@ export function NodeNetworkApp(){
  const permitted=n.permit('node','readNetwork');
  const inspectMasterPermitted=permitted&&!n.recoverySuspended;
  const targetScopeCurrent=()=>!n.recoverySuspended&&n.permit('node','readNetwork')&&hostTargetSupported(hostControl,target)&&targetSettings.targetIsCurrent();
- const indexAvailable=permitted&&isCanonicalTestnetRpc(profile);
+ const indexAvailable=permitted&&isCanonicalTestnetRpc(n.endpoint);
  const monitorScope=JSON.stringify([profile.id,profile.rpc,profile.chainId,profile.networkKey,profile.genesisHash,permitted]);
  const masterScope=useRef({permitted:inspectMasterPermitted,generation:0});
  if(masterScope.current.permitted!==inspectMasterPermitted)masterScope.current={permitted:inspectMasterPermitted,generation:masterScope.current.generation+1};
@@ -122,7 +125,8 @@ export function NodeNetworkApp(){
  async function readAtlasValidators(path,signal){
   if(!indexAvailable)throw Error('Atlas validator observations require read permission and the canonical Synergy Testnet RPC.');
   signal?.throwIfAborted();
-  if(profile.genesisHash!=null)await readValidatorGenesisPin(rpc,profile,signal);
+  if(Number(profile.chainId)===9969)await readTestnetIdentity(rpc,profile,signal);
+  else if(profile.genesisHash!=null)await readValidatorGenesisPin(rpc,profile,signal);
   else if(chainIdNumber(await rpc('synergy_getChainId',[],{endpoint:profile.rpc,signal}))!==1266)throw Error('RPC chain identity does not match Atlas chain 1266.');
   signal?.throwIfAborted();
   const data=await atlas(path,{signal});
@@ -178,8 +182,8 @@ export function NodeNetworkApp(){
      ? <><p>A target is configured. Open Monitoring to inspect its native controller.</p><button onClick={()=>setSection('monitoring')}>Open target monitoring</button></>
      : <><p>Monitor-only · Host selection deferred.</p><button onClick={()=>setSection('settings')}>Review target settings</button></>}
    </Card>
-   {profile.id===CANARY_PROFILE.id?<CanaryRuntime observation={live} permitted={permitted&&!n.recoverySuspended}/>:<RpcReadiness profile={profile} permitted={permitted&&!n.recoverySuspended} canRead={()=>!n.recoverySuspended&&n.permit('node','readNetwork')}/>}
-   <NetworkComparison profile={profile} profiles={n.endpoints} permitted={permitted} onOpenEndpoints={()=>n.navigate('network/endpoints')}/>
+   {Number(profile.chainId)===9969?<Card title="Core gateway"><Resource value={live}>{data=><Detail data={{reportedHeight:data.reportedHeight,genesis:data.reportedNetwork.genesis,incarnation:data.reportedNetwork.incarnation}}/>}</Resource></Card>:profile.id===CANARY_PROFILE.id?<CanaryRuntime observation={live} permitted={permitted&&!n.recoverySuspended}/>:<RpcReadiness profile={profile} permitted={permitted&&!n.recoverySuspended} canRead={()=>!n.recoverySuspended&&n.permit('node','readNetwork')}/>}
+   <NetworkComparison profile={profile} profiles={profile.alternateRpc?[...n.endpoints,{...profile,id:profile.id+'-secondary',rpc:profile.alternateRpc,name:profile.name+' · Alternate Core'}]:n.endpoints} permitted={permitted} onOpenEndpoints={()=>n.navigate('network/endpoints')}/>
    <div className="node-read-monitor"><Card title="Public validator index">
     {indexAvailable ? <Resource value={validators}>{value=><><SourceAge updatedAt={value.updatedAt}/><ValidatorMonitor data={value.data}/></>}</Resource>
      : <p>{permitted?'Select the canonical Synergy Testnet RPC to view the Atlas validator index.':'Allow NodeNetwork public-network reads in Security & permissions.'}</p>}

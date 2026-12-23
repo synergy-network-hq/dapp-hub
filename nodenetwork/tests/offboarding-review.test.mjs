@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {removalScope, sameRemovalScope, uninstallParameters} from '../src/offboarding.js';
+import {offboardingReview, removalScope, sameRemovalScope, uninstallParameters} from '../src/offboarding.js';
 
 const remote = {kind: 'remote', host: 'test-node.example.invalid', root: '/opt/synergy'};
 
@@ -35,4 +35,22 @@ test('managed guest removal review retains exact physical host and provisioned g
  assert.equal(sameRemovalScope(scope,removalScope(remote)),false);
  for(const change of [{guest_id:'other'},{create_request_sha256:'b'.repeat(64)},{ssh_host_fingerprint:'SHA256:'+'B'.repeat(43)}])
   assert.equal(sameRemovalScope(scope,removalScope({...remote,guest:{...guest,...change}})),false);
+});
+
+test('1.6580 a saved stop or an empty local journal never establishes a voluntary exit', () => {
+ const jobs = '0 unresolved dispatches';
+ for (const service of ['stopped', 'uninstalled', 'timed out', 'offline']) {
+  const rows = offboardingReview({jobs, service});
+  const byId = id => rows.find(row => row.id === id);
+  assert.equal(byId('service').evidence, service);
+  assert.equal(byId('jobs').evidence, jobs);
+  for (const id of ['request', 'effective', 'obligations', 'principal', 'reward', 'signer', 'vpn']) {
+   assert.equal(byId(id).evidence, 'Unverified here.');
+  }
+  assert.match(byId('request').next, /authenticated owner/i);
+  assert.match(byId('effective').next, /duties continue until/i);
+  assert.match(byId('principal').next, /30 calendar days from effective staking exit/i);
+  assert.match(byId('reward').next, /independent/i);
+  assert.match(byId('vpn').next, /automatically/i);
+ }
 });

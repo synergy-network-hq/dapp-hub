@@ -2,7 +2,7 @@
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, path::{Path, Component}};
-use super::node_bootstrap::matches_builtin_release;
+use super::node_bootstrap::{contains_unified_indexer_payload, matches_builtin_release, INDEXER_FILE_LIMIT};
 
 fn public_path(root: &Path, relative: &str) -> Result<std::path::PathBuf, String> {
     let relative = Path::new(relative);
@@ -61,6 +61,14 @@ fn read_public(root: &Path, relative: &str) -> Result<Value, String> {
         .map_err(|_| "Invalid public installation metadata".into())
 }
 
+pub(super) fn provider_qualification_matches(declared: bool, production: Option<bool>, native: Option<bool>) -> bool {
+    if declared {
+        production == Some(true) && native == Some(true)
+    } else {
+        production != Some(true)
+    }
+}
+
 /// A read-only inventory and byte consistency check against the selected manifest.
 pub fn review_master(root: &Path) -> Result<Value, String> {
     if root.file_name().and_then(|name| name.to_str()) != Some("synergy")
@@ -80,8 +88,13 @@ pub fn review_master(root: &Path) -> Result<Value, String> {
     if manifest["format"] != "synergy-universal-linux-v1" || manifest["architecture"] != "x86_64" {
         return Err("Unsupported Synergy Linux master format.".into());
     }
-    let files = manifest["files"].as_object().filter(|m| (1..=4096).contains(&m.len()))
+    let files = manifest["files"].as_object()
         .ok_or("Missing master file inventory")?;
+    let unified_indexer = contains_unified_indexer_payload(&manifest, files);
+    let file_limit = if unified_indexer { INDEXER_FILE_LIMIT } else { 4096 };
+    if !(1..=file_limit).contains(&files.len()) {
+        return Err("Invalid master file count.".into());
+    }
     for name in ["bin/synergy-node", "tools/synergy_linux.py", "tools/lifecycle.py", "lib/apqe/build-report.json", "roles/roles.json"] {
         if !files.contains_key(name) { return Err("Master inventory is missing a required component.".into()); }
     }
@@ -100,20 +113,26 @@ pub fn review_master(root: &Path) -> Result<Value, String> {
     }
     if !roles_seen.contains("validator") { return Err("Master does not declare the validator role.".into()); }
     let apqe = &manifest["apqe_provider"];
+    let production_qualified = apqe["production_qualified"].as_bool()
+        .ok_or("Master APQE provider qualification declaration is missing.")?;
     let report_path = "lib/apqe/build-report.json";
     let report_bytes = read_public_bytes(root, report_path)?;
     let report_sha = format!("{:x}", Sha256::digest(&report_bytes));
     if apqe["report_path"] != report_path || apqe["report_sha256"] != report_sha
         || files.get(report_path).and_then(Value::as_str) != Some(report_sha.as_str())
-        || apqe["profile"] != "PQ-VSESSION-01-candidate-v1" || apqe["production_qualified"] != false {
-        return Err("Master APQE report bytes or engineering profile do not match the package manifest.".into());
+        || apqe["profile"] != "PQ-VSESSION-01-candidate-v1" {
+        return Err("Master APQE report bytes or profile do not match the package manifest.".into());
     }
     let report: Value = serde_json::from_slice(&report_bytes).map_err(|_| "Invalid APQE build report")?;
+    if !provider_qualification_matches(production_qualified, report["production_qualified"].as_bool(),
+        report["native_execution_qualified"].as_bool()) {
+        return Err("Master APQE report does not match its declared native qualification.".into());
+    }
     let libraries = report["artifacts"].as_array().filter(|a| a.len()==8)
         .ok_or("Master APQE report must declare all eight provider artifacts")?;
     if report["validation"] != false || report["required_variant_count"] != 8
         || report["backend_policy"]["selected_backend"] != "portable" {
-        return Err("Master APQE report does not declare the expected portable engineering provider.".into());
+        return Err("Master APQE report does not declare the expected portable provider.".into());
     }
     let mut seen = std::collections::BTreeSet::new();
     for library in libraries {
@@ -136,7 +155,7 @@ pub fn review_master(root: &Path) -> Result<Value, String> {
         .ok_or("Invalid master release identifier")?;
     let manifest_sha256 = format!("{:x}", Sha256::digest(&bytes));
     #[cfg(unix)]
-    let inventory = super::node_master_review::review(&folder, &manifest, &manifest_sha256);
+    let inventory = super::node_master_review::review(&folder, &manifest, &manifest_sha256, unified_indexer);
     #[cfg(not(unix))]
     let inventory = json!({"status":"unavailable","reason":"platform"});
     let allowed_engineering_runtime = matches_builtin_release(release, &manifest_sha256);
@@ -187,16 +206,16 @@ fn validator_registration_status() -> ValidatorRegistrationStatus {
 }
 
 pub fn status() -> Result<Value, String> {
+    let platform = std::env::consts::OS;
     let mut value = if cfg!(target_os = "linux") {
-        let mut value = inspect(Path::new("/opt/synergy"))?;
-        value["platform"] = json!(std::env::consts::OS);
-        value["localValidatorSupported"] = json!(cfg!(target_arch = "x86_64"));
-        value
+        inspect(Path::new(super::node_controller::ROOT))?
     } else {
-        json!({"platform":std::env::consts::OS,"localValidatorSupported":false,
-            "controlAvailable":false,"qualification":"not-verified",
-            "reason":"The current master validator package targets Linux x86_64. Use an authenticated remote Linux target."})
+        json!({"controlAvailable":false,"qualification":"not-verified",
+            "reason":"A qualified local validator controller is unavailable on this platform."})
     };
+    value["platform"] = json!(platform);
+    value["root"] = json!(super::node_controller::local_master_root(platform));
+    value["localValidatorSupported"] = json!(cfg!(all(target_os = "linux", target_arch = "x86_64")));
     value["validatorRegistration"] = json!(validator_registration_status());
     Ok(value)
 }
@@ -295,7 +314,8 @@ pub fn status() -> Result<Value, String> {
             let manifest_path = self.root().join("package.json");
             let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
             manifest["apqe_provider"] = json!({"report_path":path,"report_sha256":manifest["files"][path],
-                "profile":"PQ-VSESSION-01-candidate-v1","production_qualified":false});
+                "profile":"PQ-VSESSION-01-candidate-v1",
+                "production_qualified":report["production_qualified"].as_bool().unwrap_or(false)});
             fs::write(manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
         }
     }
@@ -355,7 +375,7 @@ pub fn status() -> Result<Value, String> {
         let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
         manifest["apqe_provider"]["production_qualified"] = json!(true);
         fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-        assert!(review_master(&root).unwrap_err().contains("engineering profile"));
+        assert!(review_master(&root).unwrap_err().contains("declared native qualification"));
 
         manifest["apqe_provider"]["production_qualified"] = json!(false);
         manifest["apqe_provider"]["report_sha256"] = json!("0".repeat(64));
@@ -383,7 +403,7 @@ pub fn status() -> Result<Value, String> {
         let mut changed = report.clone();
         changed["backend_policy"]["selected_backend"] = json!("optimized");
         fixture.declare_apqe_report(&changed);
-        assert!(review_master(&root).unwrap_err().contains("portable engineering provider"));
+        assert!(review_master(&root).unwrap_err().contains("expected portable provider"));
 
         let first = &report["artifacts"][0];
         for value in [json!({"path":"../libaegisvariant0.so","sha256":first["sha256"]}),
@@ -397,6 +417,48 @@ pub fn status() -> Result<Value, String> {
         fixture.declare_apqe_report(&report);
         fixture.declare_file("lib/apqe/libaegisextra.so", b"unexpected declared library");
         assert_eq!(review_master(&root).unwrap()["inventory"]["apqeProvider"]["reason"], "libraries_mismatch");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn master_review_checks_current_qualified_layout_without_install_authority() {
+        let fixture = MasterFixture::new();
+        let root = fixture.root();
+        let mut report = fixture.with_apqe_candidate();
+        fixture.with_owner_layout(&["validator", "rpc_gateway", "sentry", "indexer"]);
+        let manifest_path = root.join("package.json");
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        for retired in ["bin/synergy-keytool", "bin/synergy-genesis"] {
+            fs::remove_file(root.join(retired)).unwrap();
+            manifest["files"].as_object_mut().unwrap().remove(retired);
+        }
+        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let native = fs::read(root.join("bin/synergy-node")).unwrap();
+        fixture.declare_file("bin/apqe", &native);
+        fixture.declare_file("tools/canary_rpc_relay.py", b"public relay fixture");
+        fixture.declare_file("tools/rpc_sentry.py", b"public Sentry fixture");
+        fixture.declare_file("lib/atlas/runtime/bin/node", b"public Indexer fixture");
+        fixture.declare_file("lib/atlas/api/dist/src/index.js", b"public API fixture");
+        fixture.declare_file("lib/atlas/indexer/dist/src/index.js", b"public ingestor fixture");
+        let long_member = format!("lib/atlas/api/node_modules/{}", "x".repeat(100));
+        fixture.declare_file(&long_member, b"public dependency fixture");
+        fixture.declare_file("lib/apqe/r1-profile-catalog.cbor", b"public catalog fixture");
+        fixture.declare_file("lib/apqe/genesis-config.schema.json", b"{}");
+        fixture.declare_file("lib/apqe/r1-execution-selection.cbor", b"public execution selection fixture");
+        report["production_qualified"] = json!(true);
+        report["native_execution_qualified"] = json!(false);
+        fixture.declare_apqe_report(&report);
+        assert!(review_master(&root).unwrap_err().contains("declared native qualification"));
+
+        report["native_execution_qualified"] = json!(true);
+        fixture.declare_apqe_report(&report);
+        let result = review_master(&root).unwrap();
+        assert_eq!(result["inventory"]["status"], "matched");
+        assert_eq!(result["inventory"]["apqeProvider"]["status"], "matched");
+        assert_eq!(result["inventory"]["unifiedIndexer"], true);
+        assert_eq!(result["inventory"]["layout"], json!({"roles":true,"runtimeAreas":true,"linuxHeaders":true}));
+        assert_eq!(result["releaseTrustVerified"], false);
+        assert_eq!(result["installAuthorized"], false);
     }
 
     #[cfg(unix)]
@@ -497,7 +559,9 @@ pub fn status() -> Result<Value, String> {
         if !cfg!(target_os="linux") {
             let value=status().unwrap();
             assert_eq!(value["controlAvailable"],false);
+            assert_eq!(value["localValidatorSupported"],false);
             assert_eq!(value["qualification"],"not-verified");
+            assert_eq!(value["root"],json!(super::super::node_controller::local_master_root(std::env::consts::OS)));
         }
     }
     #[test] fn master_review_refuses_altered_provider_bytes() {

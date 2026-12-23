@@ -7,7 +7,12 @@ import {
 
 // Presentation opt-in only; all native release and target authorization gates remain mandatory.
 export const sentryRecoveryEnabled = false; // Internal Gateway/Sentry operations are outside user NodeNetwork.
-const visibleProfile = profile => sentryRecoveryEnabled || isPublicProvisioningProfile(profile);
+// The master can list the shared Bootseed role or either deployment profile.
+const internalRoles = new Set(['rpc_gateway','sentry','indexer','bootseed','bootstrap','seed']);
+const visibleProfile = isPublicProvisioningProfile;
+function requireUserProfile(profile) {
+ if (!visibleProfile(profile)) throw Error('Synergy-operated infrastructure profiles and assignments are retained outside user management.');
+}
 const routingFields = [['public_hostname','Public RPC hostname'],['listen_address','Loopback listener'],['validator_address','Authenticated validator identity'],['sentry_endpoints','Public Sentry IP and port, one per line'],['allowed_origins','Allowed HTTPS origins, one per line']];
 const sentryFields = [['listen','Public Sentry IP and port'],['gateway_ip','Approved public gateway IP'],['validator_address','Authenticated validator identity'],['validator_rpc_port','Private validator RPC port'],['vpn_provider_sha256','Approved VPN provider SHA-256'],['vpn_credential_locator_sha256','Credential locator SHA-256']];
 const gatewayDraft = () => ({public_hostname:'',listen_address:'',validator_address:'',sentry_endpoints:'',allowed_origins:'',tls:'required',protocol:'synergy-json-rpc-v1'});
@@ -44,11 +49,14 @@ export function useNetworkProvisioning(target) {
  function save(profile, selectForTarget = false) {
   if (selectForTarget && !sentryRecoveryEnabled) throw Error('Engineering recovery settings are unavailable.');
   if (selectForTarget && !targetKey) throw Error('Save the managed target before selecting its network profile.');
+  requireUserProfile(profile);
   validateNetworkProfile(profile);
   update(store => {
+   // Recheck the current record. Another Portal view can change it after render.
+   const prior = store.profiles.find(value => value.profile_id === profile.profile_id);
+   requireUserProfile(prior);
    const remaining = store.profiles.filter(value => value.profile_id !== profile.profile_id);
    if (remaining.length >= 64) throw Error('Remove a saved draft before adding another network profile.');
-   const prior = store.profiles.find(value => value.profile_id === profile.profile_id);
    const selections = prior && !sameNetworkProfile(prior, profile)
     ? Object.fromEntries(Object.entries(store.selections).filter(([, id]) => id !== profile.profile_id))
     : store.selections;
@@ -62,27 +70,33 @@ export function useNetworkProvisioning(target) {
  function select(profileId) {
   if (!targetKey) throw Error('Save the managed target before selecting its network profile.');
   update(store => {
-   if (!store.profiles.some(profile => profile.profile_id === profileId)) throw Error('Save the profile before assigning it.');
+   const selected = store.profiles.find(profile => profile.profile_id === profileId);
+   if (!selected) throw Error('Save the profile before assigning it.');
+   requireUserProfile(selected);
+   requireUserProfile(store.profiles.find(profile => profile.profile_id === store.selections[targetKey]));
    return {...store, selections: {...store.selections, [targetKey]: profileId}};
   });
  }
 
  function remove(profileId) {
-  update(store => ({
-   profiles: store.profiles.filter(value => value.profile_id !== profileId),
-   selections: Object.fromEntries(Object.entries(store.selections).filter(([, id]) => id !== profileId)),
-  }));
+  update(store => {
+   requireUserProfile(store.profiles.find(profile => profile.profile_id === profileId));
+   return {
+    profiles: store.profiles.filter(value => value.profile_id !== profileId),
+    selections: Object.fromEntries(Object.entries(store.selections).filter(([, id]) => id !== profileId)),
+   };
+  });
  }
 
  return {profiles: state.store.profiles, selected, error: state.error, save, select, remove};
 }
 
 export function isPublicProvisioningProfile(profile) {
- return !['rpc_gateway','sentry'].includes(profile?.role);
+ return !internalRoles.has(profile?.role);
 }
 
 export function publicCreationRoles(roles) {
- return sentryRecoveryEnabled ? roles : roles.filter(role => !['rpc_gateway','sentry'].includes(role.id));
+ return roles.filter(role => !internalRoles.has(role.id));
 }
 
 export function RetainedInfrastructureNotice() {

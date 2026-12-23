@@ -1,5 +1,4 @@
-import {isNativeAddress} from "../../../../../PortableSSD/02-Synergy-Network/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
-import {sameValidatorIdentity} from './node-identity-text.js';
+import {validatorPresentation, validatorIdentityText} from './node-identity-text.js';
 import {unsignedObservation} from '@synergy-network/dapp-data-view/protocol-observations';
 
 export const validatorBlockWindows = [
@@ -19,19 +18,21 @@ function reportedTimestamp(value) {
 }
 
 export function validatorBlockRows(value, address) {
- // The Atlas validator-detail query returns at most 50 address-bound records.
- if (!Array.isArray(value) || value.length > 50) return null;
+ if (!Array.isArray(value)) return null;
  const identities = new Set();
  const heights = new Set();
  try {
+  const expected = validatorPresentation(address);
+  const historical = expected.format === 'historical';
   return value.map(row => {
-   if (typeof row?.validator_address !== 'string' || !sameValidatorIdentity(row.validator_address, address)
+   if (typeof row?.validator_address !== 'string'
+    || (historical ? validatorIdentityText(row.validator_address) : row.validator_address) !== expected.address
     || typeof row.hash !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(row.hash)) {
     throw Error('Unsupported Atlas block attribution.');
    }
    const number = unsignedObservation(row.number);
    const hash = row.hash;
-   const comparableHash = isNativeAddress(address) ? hash : hash.toLowerCase();
+   const comparableHash = historical ? hash.toLowerCase() : hash;
    if (identities.has(comparableHash) || heights.has(number)) throw Error('Ambiguous Atlas block identity.');
    identities.add(comparableHash);
    heights.add(number);
