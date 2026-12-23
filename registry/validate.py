@@ -66,6 +66,10 @@ def catalog(root):
         require(identifier not in seen,'Duplicate application ID');seen.add(identifier)
         require(directory==('nodenetwork' if identifier=='node' else identifier),'Application directory must match its ID')
         require(value.get('schemaVersion')==1 and value.get('id')==identifier and value.get('sourceDirectory')==directory,'App identity/path mismatch')
+        if identifier=='wallet' and value.get('implementationStatus')=='built-in':
+            require(value.get('release') is None and value.get('manifest') is None
+                    and value.get('entry')=='./portal', 'Invalid built-in Portal Wallet entry')
+            continue
         require(value.get('implementationStatus') in ('bundled','planned'),'Invalid implementation status')
         require(value.get('status') in ('available','coming-soon'),'Invalid discovery status')
         require(isinstance(value.get('name'),str) and value['name'],'Missing app name')
@@ -81,7 +85,14 @@ class PolicyTests(unittest.TestCase):
     registry_root=pathlib.Path(__file__).resolve().parent.parent
     def test_existing_registry_baseline(self):
         expected={'wallet','atlas','relay','keystone','spark','horizon','vault','learn','node','synq-playground','forge-projects','deployments','network-tools','logs','diagnostics','security-center','identity'}
-        self.assertTrue(expected <= {app['id'] for app in catalog(self.registry_root)['apps']})
+        # Accept both sides of the Wallet move while the trusted base validator
+        # and generated catalog land in successive reviews.
+        wallet=load(self.registry_root/'wallet'/'manifest.json')
+        listed={app['id'] for app in catalog(self.registry_root)['apps']}
+        if wallet.get('implementationStatus')=='built-in':
+            self.assertNotIn('wallet',listed)
+            expected.remove('wallet')
+        self.assertTrue(expected <= listed)
     def test_new_community_id_and_safe_root_discovery(self):
         with tempfile.TemporaryDirectory(prefix='dapp-metadata-') as temporary:
             root=pathlib.Path(temporary);directory=root/'community-weather';directory.mkdir()
