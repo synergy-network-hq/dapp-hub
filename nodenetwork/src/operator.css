@@ -1,0 +1,176 @@
+/* Operator views inherit Portal's typography, icon set and Synergy colors. */
+.nn-workspace{
+ --sea:#54edc3;--lime:var(--sea);--cyan:#56d8fe;--bg:#070e19;--card:#0d1827;
+ --text:#f1f7ff;--muted:#a1b4c8;--border:#233447;--quiet:#849cb8;
+ --nn-title:'Sora',Inter,system-ui,sans-serif;color-scheme:dark
+}
+.nn-workspace .sidebar{background:#0a1321;border-right-color:var(--border)}
+.nn-workspace .nav-item.active{background:#0d302f;border-color:#21534c;color:var(--sea)}
+.nn-workspace .sidebar:before,.nn-workspace .topbar:after{opacity:.32}
+.nn-workspace .brand-logo{filter:hue-rotate(64deg) saturate(.8)}
+.nn-workspace .sidebar .setup-side,.nn-workspace .btn-primary{background:var(--sea);border-color:var(--sea);color:#061e21}
+.nn-workspace .main-shell,.nn-workspace .main-content{background:var(--bg)}
+.nn-workspace .topbar{min-height:64px;height:auto;padding-block:10px;border-bottom:1px solid var(--border);background:#0a1321}
+.nn-workspace .topbar .native-actions label{margin:0}
+.nn-workspace .topbar .network-pill,.nn-workspace .topbar .topbar-sep{display:none}
+.nn-workspace .topbar .topbar-title{font-size:17px;color:var(--text);font-weight:650}
+.nn-workspace .topbar select.scenario-select{background-color:var(--card);border-color:var(--border);padding-block:6px;height:36px}
+.nn-workspace .main-content{padding:clamp(16px,2.1vw,34px);scrollbar-color:#314258 transparent}
+.nn-workspace .route-content{max-width:1460px}
+.nn-workspace .nn-only-reader{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.nn-workspace .nn-home,.nn-workspace .nn-guide{container-type:inline-size;display:grid;gap:18px;min-width:0}
+.nn-workspace .nn-home{grid-template-columns:minmax(0,1fr)}
+.nn-workspace .nn-welcome{
+ min-height:232px;display:flex;align-items:center;position:relative;isolation:isolate;overflow:hidden;
+ border:1px solid #245057;border-radius:19px;padding:30px 36px;
+ background:radial-gradient(ellipse at 76% 80%,#113e50,transparent 46%),linear-gradient(114deg,#102a30,#0c1d31 62%,#112442)
+}
+.nn-workspace .nn-art{position:absolute;right:0;top:50%;transform:translateY(-50%);width:48%;height:auto;pointer-events:none;z-index:-1}
+.nn-art .nn-sky,.nn-art .nn-core{transition:transform .42s ease-out}
+.nn-art .nn-sky{transform:translate(calc(var(--drift-x,0px)*-0.48),calc(var(--drift-y,0px)*-0.48))}
+.nn-art .nn-core{transform:translate(var(--drift-x,0px),var(--drift-y,0px))}
+.nn-art .nn-float{animation:nnHover 6s ease-in-out infinite}
+.nn-art .nn-signal{animation:nnBeacon 4s ease-in-out infinite}
+@keyframes nnHover{50%{transform:translateY(-7px)}}
+@keyframes nnBeacon{50%{opacity:.14}}
+@keyframes nnOpen{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
+@keyframes nnLine{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+.nn-workspace .nn-intro{max-width:58%;animation:nnOpen .48s ease-out}
+.nn-workspace .nn-kicker{display:flex;align-items:center;gap:9px;color:var(--sea);text-transform:uppercase;font-size:11px;letter-spacing:1.55px;font-weight:700}
+.nn-workspace .nn-welcome h1{font:650 clamp(26px,3.08cqw,43px)/1.2 var(--nn-title);letter-spacing:-.045em;color:#f8fcff;margin:11px 0}
+.nn-workspace :is(.nn-welcome,.nn-guide,.nn-path,.nn-card) p{margin:0;color:#b6c8db;font-size:14px;line-height:1.57;max-width:60ch}
+.nn-workspace .nn-intro p{max-width:52ch;overflow-wrap:anywhere}
+.nn-workspace .nn-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:22px}
+.nn-workspace :is(.nn-link,.nn-action,.nn-text,.nn-tabs button,.nn-chart-message button){
+ display:inline-flex;gap:8px;align-items:center;justify-content:center;padding:0 16px;min-height:40px;
+ line-height:1.3;font-family:inherit;font-size:13px;font-weight:600;color:var(--text);background:#142439;border:1px solid #304659;
+ border-radius:9px;cursor:pointer;transition:background .2s,transform .2s
+}
+.nn-workspace button.nn-action{background:var(--sea);color:#062320;border-color:transparent}
+.nn-workspace button.nn-action:hover{background:#84ffdd;transform:translateY(-1px)}
+.nn-workspace button.nn-link:hover,.nn-workspace .nn-tabs button:hover{background:#20364c}
+.nn-workspace button.nn-text{color:var(--sea);background:none;padding:0;min-height:23px;border:0;font-size:12px}
+.nn-workspace button.nn-text:hover{text-decoration:underline}
+.nn-workspace :is(.nn-link,.nn-action):disabled{opacity:.48;cursor:default}
+.nn-workspace :is(button,[tabindex="0"],select,input,summary):focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+.nn-workspace .nn-stats,.nn-workspace .nn-card{background:var(--card);border:1px solid var(--border);border-radius:16px;min-width:0;animation:nnOpen .48s ease-out both}
+.nn-workspace .nn-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;padding:21px 0}
+.nn-workspace .nn-stats>div{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;padding:0 clamp(14px,2.1cqw,32px);min-width:0}
+.nn-workspace .nn-stats>div+div{border-left:1px solid var(--border)}
+.nn-workspace .nn-label{display:flex;align-items:center;gap:8px;font-size:13px;color:#b9cde2}
+.nn-workspace .nn-label svg,.nn-workspace .nn-card header>svg{color:var(--sea)}
+.nn-workspace .nn-stats strong{font:600 clamp(16px,1.78cqw,25px)/1.25 var(--nn-title);letter-spacing:-.04em;display:block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:10px 0 5px}
+.nn-workspace .nn-stats small,.nn-workspace .nn-card p.nn-caption{color:var(--muted);font-size:12px;line-height:1.55}
+.nn-workspace .nn-metrics{display:grid;grid-template-columns:minmax(0,2.08fr) minmax(235px,1fr);gap:18px}
+.nn-workspace .nn-card{padding:22px 24px}
+.nn-workspace .nn-card>header{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;min-height:32px}
+.nn-workspace .nn-card h2{font:600 17px/1.4 var(--nn-title);letter-spacing:-.03em;color:var(--text);margin:0}
+.nn-workspace .nn-tabs{display:flex;gap:2px;align-items:center;background:#070f1c;padding:3px;border-radius:9px;border:1px solid #1e3045}
+.nn-workspace .nn-tabs button{font-size:12px;font-weight:500;background:transparent;color:#a3b5cb;border:none;min-height:26px;padding:2px 10px;border-radius:6px}
+.nn-workspace .nn-tabs button[aria-pressed=true]{background:#21344a;color:#f2f8ff}
+.nn-workspace .nn-readout{display:flex;flex-wrap:wrap;gap:10px;align-items:baseline;margin:15px 0 0;font-variant-numeric:tabular-nums}
+.nn-workspace .nn-readout strong{font:600 24px var(--nn-title)}
+.nn-workspace .nn-readout span,.nn-workspace .nn-plot,.nn-workspace .nn-axis{font-size:12px;color:var(--muted)}
+.nn-workspace .nn-plot{height:125px;cursor:crosshair;position:relative;margin-top:7px}
+.nn-workspace .nn-plot svg{width:100%;height:100%;overflow:visible}
+.nn-workspace .nn-plot span{position:absolute;left:0}
+.nn-workspace .nn-top-y{top:6%}.nn-workspace .nn-bottom-y{bottom:6%}
+.nn-workspace .nn-axis{position:relative;height:34px;font-variant-numeric:tabular-nums}
+.nn-workspace .nn-axis span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.nn-workspace .nn-draw{stroke-dasharray:1;animation:nnLine .68s ease-out}
+.nn-workspace .nn-ring{display:flex;flex-direction:column}
+.nn-workspace .nn-dial{position:relative;display:grid;place-items:center;flex:1;margin:10px 0}
+.nn-workspace .nn-dial svg{width:min(100%,172px);fill:none;stroke-width:12}
+.nn-workspace .nn-dial div{position:absolute;text-align:center;display:grid;font-size:12px;color:var(--muted)}
+.nn-workspace .nn-dial strong{font:600 36px var(--nn-title);color:var(--text)}
+.nn-workspace .nn-ring .nn-caption{text-align:center}
+.nn-workspace .nn-ring-value{transition:stroke-dasharray .6s}
+.nn-workspace .nn-chart-message{display:flex;align-items:center;justify-content:center;text-align:center;gap:10px;flex:1;min-height:210px;flex-direction:column;color:var(--muted);font-size:13px}
+.nn-workspace .nn-chart-message strong{color:var(--text);font-size:16px}
+.nn-workspace .nn-chart-message svg{color:var(--sea)}
+.nn-workspace .nn-chart-message span{max-width:44ch}
+.nn-workspace .nn-guide{grid-template-columns:235px minmax(0,1fr);align-items:start}
+.nn-workspace .nn-guide .wf-rail{min-width:0;position:static;background:var(--card);border-color:var(--border)}
+.nn-workspace .nn-rail-intro,.nn-workspace .nn-rail-note{display:grid;gap:7px;padding:20px}
+.nn-workspace .nn-rail-intro strong{font:600 22px var(--nn-title)}
+.nn-workspace .nn-rail-intro small,.nn-workspace .nn-rail-note p,.nn-workspace .wf-footer small{color:var(--muted);font-size:12px}
+.nn-workspace .nn-rail-note{border-top:1px solid var(--border);color:var(--sea)}
+.nn-workspace .nn-guide .wf-steps{padding:6px 10px 15px}
+.nn-workspace .nn-guide button.wf-step{display:flex;align-items:center;gap:11px;padding:13px 12px;font-size:13px;min-height:48px;border:1px solid transparent;color:var(--muted)}
+.nn-workspace .nn-guide button.wf-step.active{background:#123738;border-color:#1d514a;color:var(--sea)}
+.nn-workspace .nn-guide button.wf-step svg:last-child{margin-left:auto}
+.nn-workspace .nn-guide .wf-main{border-color:var(--border);border-radius:17px}
+.nn-workspace .nn-stephead{background:linear-gradient(105deg,#103035,#0e1c2e);padding:24px 28px;border-bottom:1px solid var(--border)}
+.nn-workspace .nn-stephead h2{font:600 clamp(20px,2.26cqw,28px)/1.28 var(--nn-title);letter-spacing:-.035em;margin:12px 0 8px}
+.nn-workspace .nn-stepmeter{display:flex;gap:5px;float:right;padding:6px 0}
+.nn-workspace .nn-stepmeter i{width:20px;height:4px;border-radius:3px;background:#2e435a}
+.nn-workspace .nn-stepmeter .here{background:var(--sea)}
+.nn-workspace .nn-guide .wf-main-body{padding:20px 24px}
+.nn-workspace .wf-main-body>div:not([hidden]){display:grid;gap:14px;animation:nnOpen .34s ease-out;min-width:0}
+.nn-workspace .nn-guide [hidden]{display:none!important}
+.nn-workspace .nn-guide .wf-main-body>div>.native-card,.nn-workspace .nn-guide .nn-path{background:none;border:0;padding:0}
+.nn-workspace .nn-guide .wf-main-body>div:first-child>.native-card>.native-card-title{display:none}
+.nn-workspace .nn-guide .workspace-machine-choices legend{font-size:14px;color:var(--text);text-transform:none;letter-spacing:0}
+.nn-workspace .nn-guide .wf-role-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.nn-workspace .nn-guide button.wf-role{min-width:0;min-height:158px;border-radius:12px;padding:14px}
+.nn-workspace .nn-guide button.wf-role strong{font-size:15px}
+.nn-workspace .nn-guide button.wf-role p,.nn-workspace .nn-guide .native-card>p{font-size:13px;overflow-wrap:anywhere}
+.nn-workspace .nn-guide button.wf-role:disabled{opacity:.68}
+.nn-workspace .nn-guide details>summary{cursor:pointer;font-size:13px;padding:12px;color:#a8cce4}
+.nn-workspace .nn-guide .wf-footer{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:#0a1524;padding:16px 24px}
+.nn-workspace .nn-guidance,.nn-workspace .nn-bond{display:flex;align-items:flex-start;gap:14px;background:#10243a;border:1px solid #24425f;padding:18px;border-radius:12px;color:#e1f4ff}
+.nn-workspace .nn-guidance svg,.nn-workspace .nn-bond svg{color:var(--sea);flex:none}
+.nn-workspace .nn-bond{align-items:center}.nn-workspace .nn-bond strong{display:block;font:600 25px var(--nn-title)}
+.nn-workspace .nn-path ol{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:16px;list-style:none;padding:0;margin:22px 0}
+.nn-workspace .nn-path li{display:flex;gap:12px;min-width:0}.nn-workspace .nn-path li>span{flex:none;display:grid;place-items:center;color:var(--sea);background:#123237;width:28px;height:28px;border-radius:50%;font-weight:600}
+.nn-workspace .nn-path .nn-guidance{margin-top:18px}
+.nn-workspace .nn-path li p{font-size:13px;margin-top:3px}
+@container(max-width:880px){
+ .nn-workspace .nn-welcome{padding:24px 26px}
+ .nn-workspace .nn-guide .wf-role-grid{grid-template-columns:1fr}
+ .nn-workspace .nn-guide button.wf-role{min-height:auto;display:grid;grid-template-columns:auto 1fr;gap:5px 12px}
+ .nn-workspace .nn-guide .wf-role-top{grid-row:1/4;align-self:center;gap:10px}
+ .nn-workspace .nn-stats{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:20px}
+ .nn-workspace .nn-stats>div:nth-child(3){border-left:0}
+}
+@container(max-width:670px){
+ .nn-workspace .nn-metrics{grid-template-columns:minmax(0,1fr)}
+ .nn-workspace .nn-welcome{padding:20px}
+ .nn-workspace .nn-intro{max-width:84%}
+ .nn-workspace .nn-art{opacity:.42;right:-12%}
+ .nn-workspace .nn-tabs button{padding-inline:7px}
+ .nn-workspace .nn-card{padding:15px}
+ .nn-workspace .nn-axis span:not(:first-child,:last-child){display:none}
+}
+@media(max-width:1140px){
+ .nn-workspace .nn-guide{grid-template-columns:minmax(0,1fr)}
+ .nn-workspace .nn-guide .wf-rail .wf-steps{display:flex;flex-wrap:wrap;gap:4px;padding:9px}
+ .nn-workspace .nn-guide .wf-rail .wf-step{width:auto}
+ .nn-workspace .nn-rail-note,.nn-workspace .nn-rail-intro{display:none}
+}
+@media(prefers-reduced-motion:reduce){
+ .nn-workspace *,.nn-workspace *:before,.nn-workspace *:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+}
+.nn-workspace .nn-home .nn-tabs,.nn-workspace .nn-blocks .nn-tabs{width:auto;height:auto}
+.nn-workspace .nn-guide .workspace-machine-choices .wf-role:last-child{grid-column:auto}
+.nn-workspace .workspace-page-body .nn-guide button.wf-role.selected{background:#103632;border-color:var(--sea)}
+.nn-workspace .workspace-page-body button.nn-action{background:var(--sea)!important;color:#032320!important;border-color:transparent!important}
+.nn-workspace .workspace-page-body button.nn-action:hover{background:#8bffe1!important}
+.nn-workspace .workspace-page-body button.nn-text{background:none!important;border:0!important;color:var(--sea)!important;min-height:21px!important;padding:0!important}
+.nn-workspace .workspace-page-body .nn-tabs button{min-height:26px!important;background:none!important;border:none!important;padding:3px 10px!important;color:var(--muted)!important}
+.nn-workspace .workspace-page-body .nn-tabs button[aria-pressed=true]{background:#21344a!important;color:white!important}
+.nn-workspace .nn-guide .wf-main{min-height:auto}
+.nn-workspace .nn-guide .wf-main-body{min-height:0}
+.nn-workspace .nn-art{mask-image:linear-gradient(90deg,transparent,#000 22%,#000 89%,transparent);height:100%;width:47%}
+.nn-workspace .nn-guide+.workspace-disclosure{margin-top:16px}
+.nn-workspace .nn-name{display:grid;gap:12px;align-items:start;justify-items:start;background:var(--card);border:1px solid var(--border);border-radius:15px;padding:22px;margin-block:15px;min-width:0}
+.nn-workspace .nn-name>div{display:flex;gap:10px;align-items:center;font-size:17px}
+.nn-workspace .nn-name>div svg{color:var(--sea)}
+.nn-workspace .nn-name p{max-width:69ch;color:var(--muted);line-height:1.55;margin:0}
+.nn-workspace .nn-name label{display:grid;gap:7px;width:min(100%,500px)}
+.nn-workspace .nn-name bdi{overflow-wrap:anywhere}
+.nn-workspace .nn-name p[role=alert]{color:#ffb4a8}
+
+.nn-workspace .nn-validator-update{border-inline-start:4px solid #edaa38;overflow-wrap:anywhere}
+.nn-workspace .nn-validator-update .card-header{flex-wrap:wrap;gap:10px}
+.nn-workspace .nn-validator-update ul{padding-inline-start:20px;margin-block:10px 0;line-height:1.65}

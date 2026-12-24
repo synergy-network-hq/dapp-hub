@@ -1,4 +1,5 @@
-import {digest, tokenConstructor} from './model.js';
+import {matchesCompilation} from '@synergy-network/dapp-forge-projects/compiler';
+import {digest, recordedConstructor} from './model.js';
 
 export const executionReportLimit = 2_000_000;
 const scope = 'isolated-local-constructor';
@@ -30,10 +31,10 @@ function equalJson(first, second) {
 
 async function checkBinding(value, content, hash, label) {
  const message = `${label} content or digest does not match.`;
- if (typeof content !== 'string' || !sha256(hash)
-  || !equalJson(parseJson(content, message), value) || await digest(content) !== hash) {
-  throw Error(message);
- }
+ if (typeof content !== 'string' || !sha256(hash)) throw Error(message);
+ const parsed = parseJson(content, message);
+ if (!equalJson(parsed, value) || await digest(content) !== hash) throw Error(message);
+ return parsed;
 }
 
 export async function inspectSparkExecution(text) {
@@ -59,7 +60,7 @@ export async function inspectSparkExecution(text) {
   throw Error('Unsupported local runtime result.');
  }
 
- await Promise.all([
+ const [, , artifact] = await Promise.all([
   checkBinding(record, file.hashContent, file.sha256, 'Report'),
   checkBinding(binding, record.bindingContent, record.bindingSha256, 'Input binding'),
   checkBinding(binding.artifact, record.artifactContent, record.artifactSha256, 'Artifact binding'),
@@ -68,10 +69,17 @@ export async function inspectSparkExecution(text) {
   || binding.artifact.hashes?.source !== record.sourceSha256) {
   throw Error('Source and compiled artifact binding do not match.');
  }
+ // Use the compiler's original field order from artifactContent. The report's
+ // nested copy may be reordered, and archived 1266 artifacts use a different codec.
+ if (artifact.manifest?.required_chain_id === 9969 || artifact.manifest?.security_policy === 'QACE-SYNQ-R1') {
+  if (!await matchesCompilation(binding.source, artifact)) {
+   throw Error('The 9969 compiler artifact does not match its execution profile or digests.');
+  }
+ }
  const planBound = binding.plan != null;
  if (planBound) {
   await checkBinding(binding.plan, record.planContent, record.planSha256, 'Plan binding');
-  const review = tokenConstructor(binding.plan, binding.constructorArgs[2], binding.constructorArgs[4]);
+  const review = recordedConstructor(binding.plan, binding.constructorArgs, binding.artifact.manifest);
   if (!['PQCToken', 'SparkLaunchToken'].includes(binding.artifact.abi?.contract)
    || !equalJson(review.arguments, binding.constructorArgs)) {
    throw Error('Plan does not match token constructor arguments.');

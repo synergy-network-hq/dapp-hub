@@ -8,6 +8,28 @@ import {validatorBlockRows} from '../src/validator-blocks.js';
 const first = 'synv1.2.'+'A'.repeat(64);
 const other = 'synv1.2.'+'a'+'A'.repeat(63);
 const detail = address => ({validator:{address}, profileEvidence:{validator:true}, setupStatus:'active_consensus'});
+const compact = 'synv1ABaBaBaBABabABabAbAbABAbABabababaBaBABaB';
+test('compact Class I lookup preserves EIP-55 text and rejects noncanonical aliases', () => {
+ assert.equal(validatorIdentityText(compact, {allowHistorical:false}), compact);
+ assert.equal(validatorLookupPath(compact), 'validators/' + compact);
+ assert.equal(validatorLookupObservation(detail(compact), compact).address, compact);
+ for (const value of [compact.toLowerCase(), compact.toUpperCase(), compact.replace('synv1','synv2'),
+  compact.slice(0,-1), compact+'0', ' '+compact, compact+'\n', first]) {
+  assert.throws(() => validatorIdentityText(value, {allowHistorical:false}));
+  if (value !== first) assert.throws(() => validatorLookupPath(value));
+  assert.equal(sameValidatorIdentity(value, compact), false);
+  assert.throws(() => validatorLookupObservation(detail(value), compact), /mismatched/);
+  assert.throws(() => validatorActiveListing([{address:value, status:'Active'}], compact), /unsupported/);
+ }
+});
+test('complete typed validator and block observations are not cut off at a page boundary', () => {
+ const rows = Array.from({length:513}, (_, i) => ({address:'synv1'+String(i).padStart(40,'0'), status:'Active'}));
+ assert.equal(validatorActiveListing(rows, rows[512].address).listed, true);
+ const blocks = Array.from({length:51}, (_, i) => ({number:String(i), validator_address:compact,
+  hash:i===0?'aBc':i===1?'AbC':String(i), timestamp:'2026-11-28T00:00:00Z'}));
+ assert.equal(validatorBlockRows(blocks, compact).length, 51);
+ assert.equal(validatorBlockRows([...blocks, blocks[0]], compact), null);
+});
 test('R1 class I text and lookup preserve all 64 case-sensitive payload characters', () => {
  assert.equal(first.length,72);
  assert.equal(validatorIdentityText(first),first);

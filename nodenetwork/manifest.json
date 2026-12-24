@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "id": "node",
   "name": "NodeNetwork",
-  "desc": "Set up and manage nodes as an authorized operator.",
-  "audience": "Authorized genesis operators; community enrollment closed",
+  "desc": "Monitor the network and manage your nodes.",
+  "audience": "Node operators",
   "status": "available",
   "publisher": "Synergy Network",
   "sections": [

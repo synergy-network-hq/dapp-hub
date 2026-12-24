@@ -66,9 +66,9 @@ def catalog(root):
         require(identifier not in seen,'Duplicate application ID');seen.add(identifier)
         require(directory==('nodenetwork' if identifier=='node' else identifier),'Application directory must match its ID')
         require(value.get('schemaVersion')==1 and value.get('id')==identifier and value.get('sourceDirectory')==directory,'App identity/path mismatch')
-        if identifier=='wallet' and value.get('implementationStatus')=='built-in':
-            require(value.get('release') is None and value.get('manifest') is None
-                    and value.get('entry')=='./portal', 'Invalid built-in Portal Wallet entry')
+        if identifier=='wallet':
+            require(value.get('implementationStatus')=='built-in' and value.get('release') is None
+                    and value.get('manifest') is None, 'The Portal Wallet is built in')
             continue
         require(value.get('implementationStatus') in ('bundled','planned'),'Invalid implementation status')
         require(value.get('status') in ('available','coming-soon'),'Invalid discovery status')
@@ -84,15 +84,12 @@ def catalog(root):
 class PolicyTests(unittest.TestCase):
     registry_root=pathlib.Path(__file__).resolve().parent.parent
     def test_existing_registry_baseline(self):
-        expected={'wallet','atlas','relay','keystone','spark','horizon','vault','learn','node','synq-playground','forge-projects','deployments','network-tools','logs','diagnostics','security-center','identity'}
-        # Accept both sides of the Wallet move while the trusted base validator
-        # and generated catalog land in successive reviews.
-        wallet=load(self.registry_root/'wallet'/'manifest.json')
+        expected={'atlas','relay','keystone','spark','horizon','vault','learn','node','synq-playground','forge-projects','deployments','network-tools','logs','diagnostics','security-center','identity'}
         listed={app['id'] for app in catalog(self.registry_root)['apps']}
-        if wallet.get('implementationStatus')=='built-in':
-            self.assertNotIn('wallet',listed)
-            expected.remove('wallet')
         self.assertTrue(expected <= listed)
+        self.assertNotIn('wallet',listed)
+        status={app['id']:app['status'] for app in catalog(self.registry_root)['apps']}
+        self.assertEqual({app for app in expected if status[app]=='available'},{'node'})
     def test_new_community_id_and_safe_root_discovery(self):
         with tempfile.TemporaryDirectory(prefix='dapp-metadata-') as temporary:
             root=pathlib.Path(temporary);directory=root/'community-weather';directory.mkdir()
@@ -123,9 +120,9 @@ class PolicyTests(unittest.TestCase):
         release(value)
         release({**value,'capabilities':['readWallet','externalLinks'],'requiredCapabilities':['externalLinks','readWallet']})
         with tempfile.TemporaryDirectory(prefix='dapp-v2-release-metadata-') as temporary:
-            root=pathlib.Path(temporary);directory=root/'wallet';directory.mkdir()
-            entry={'schemaVersion':1,'id':'wallet','name':'Wallet','sourceDirectory':'wallet','implementationStatus':'bundled','status':'available',
-                   'manifest':{'id':'wallet','runtime':'portal-bundled','capabilities':['readWallet']},'release':value}
+            root=pathlib.Path(temporary);directory=root/'atlas';directory.mkdir()
+            entry={'schemaVersion':1,'id':'atlas','name':'Atlas','sourceDirectory':'atlas','implementationStatus':'bundled','status':'available',
+                   'manifest':{'id':'atlas','runtime':'portal-bundled','capabilities':['readWallet']},'release':value}
             (directory/'manifest.json').write_text(json.dumps(entry),encoding='utf8')
             self.assertEqual(catalog(root),{'schemaVersion':1,'repository':REPOSITORY,'apps':[entry]})
     def test_implicit_or_unsupported_package_manifest_schema_rejected(self):

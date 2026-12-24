@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.jsx",
+    "./portal": "./src/PortalWallet.jsx",
     "./icons/dark.png": "./assets/wallet.png",
     "./icons/light.png": "./assets/wallet.png",
     "./widget": "./src/Widget.jsx",

@@ -3,6 +3,7 @@ import {Card, ErrorMessage, Resource, useResource} from '@synergy-network/portal
 import {SourceAge} from '@synergy-network/dapp-data-view/source-age';
 import {text} from '@synergy-network/dapp-data-view';
 import {validatorSource} from './validator-source.js';
+import {sameValidatorIdentity} from './node-identity-text.js';
 import {validatorLookupAddress} from './validator-lookup.js';
 import {ValidatorBlockReview} from './ValidatorBlockReview.jsx';
 import {ValidatorRewardSettlements} from './ValidatorRewardSettlements.jsx';
@@ -66,7 +67,7 @@ export function NodeWatchlist({data, updatedAt, readValidator, readActiveListing
    if (!readable) throw Error('Refresh the retained watchlist after reviewed recovery before editing.');
    const latest = readNodeWatchlist();
    const alreadyWatched = add && latest.some(id => id === add
-    || (add === lookupResult?.address && id.trim().toLowerCase() === add));
+    || (add === lookupResult?.address && sameValidatorIdentity(id, add)));
    if (alreadyWatched) {
     setWatchlist({ids: latest, readable: true, error: ''});
     setNotice('This validator is already watched.');
@@ -142,7 +143,7 @@ export function NodeWatchlist({data, updatedAt, readValidator, readActiveListing
   {ids.map(id => {
    const matches = items.filter(row => identity(row) === id);
    const record = matches.length === 1 ? matches[0] : null;
-   const detail = lookupResult?.address === id.trim().toLowerCase() ? lookupResult : null;
+   const detail = lookupResult && sameValidatorIdentity(id, lookupResult.address) ? lookupResult : null;
    const status = detail?.status || (!indexed ? 'Atlas observations require the canonical Synergy Testnet RPC.' : !source.available ? 'Current list unavailable.'
     : record ? `Reported status: ${text(record.status)}`
      : matches.length ? 'Current identity is ambiguous.'
@@ -150,7 +151,7 @@ export function NodeWatchlist({data, updatedAt, readValidator, readActiveListing
    return <section key={id}>
     <h4 style={{overflowWrap: 'anywhere'}}>{id}</h4>
     <p>{status}</p>
-    {/^synv[a-z0-9]{34,92}$/i.test(id.trim()) && <button onClick={() => lookupValidator(id)} aria-label={`Look up ${id}`}>Look up</button>}
+    {sameValidatorIdentity(id, id) && <button onClick={() => lookupValidator(id)} aria-label={`Look up ${id}`}>Look up</button>}
     <button disabled={!readable} onClick={() => edit({remove: id})} aria-label={`Stop watching ${id}`}>Stop watching</button>
    </section>;
   })}

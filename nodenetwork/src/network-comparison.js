@@ -1,5 +1,5 @@
 import {readProtocolObservation, rpcReadinessObservation} from '@synergy-network/dapp-data-view/protocol-observations';
-import {confirmReportedGenesis,genesisDigest} from './genesis-pin.js';
+import {confirmReportedGenesis,genesisDigest,readTestnetIdentity} from './genesis-pin.js';
 
 export function networkComparisonScope(selected,references,permitted) {
  const context=endpoint=>[endpoint.id,endpoint.rpc,endpoint.chainId,endpoint.networkKey,endpoint.name,endpoint.genesisHash??null];
@@ -38,6 +38,7 @@ export async function readNetworkComparison(request, selected, reference, signal
   return pin;
  });
  const inspect = async (endpoint,index) => {
+  if(Number(endpoint.chainId)===9969)return {chain:await readTestnetIdentity(request,endpoint,signal),receivedAt:Date.now()};
   const report=await readProtocolObservation(request, 'synergy_getReadiness', endpoint, signal, rpcReadinessObservation);
   if(pins[index])confirmReportedGenesis(report.chain.genesis,pins[index]);
   return report;

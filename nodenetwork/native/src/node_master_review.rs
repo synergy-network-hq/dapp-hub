@@ -1,7 +1,7 @@
 //! Bounded inspection of an operator-selected folder before any target is configured.
 mod apqe;
 
-use super::node_bootstrap::{declared_files, safe_member, archive_limit};
+use super::node_bootstrap::{declared_files, safe_member, archive_limit, INDEXER_ARCHIVE_LIMIT, MAX_ARCHIVE};
 use rustix::fd::OwnedFd;
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, Stat};
 use serde_json::{json, Value};
@@ -35,12 +35,14 @@ const RUNTIME_AREAS: [&str; 10] = [
     "recovery",
     "evidence",
 ];
-const LINUX_BINARIES: [&str; 4] = [
+const HISTORICAL_LINUX_BINARIES: &[&str] = &[
     "bin/synergy-node",
     "bin/synergy-keytool",
     "bin/synergy-genesis",
     "bin/netbird",
 ];
+const CURRENT_LINUX_BINARIES: &[&str] = &["bin/synergy-node", "bin/apqe", "bin/netbird"];
+const RETIRED_APQE_BINARIES: &[&str] = &["bin/synergy-keytool", "bin/synergy-keygen", "bin/synergy-genesis"];
 const ELF_HEADER_SIZE: u64 = 20;
 
 pub(super) fn read_manifest(root: &Path) -> Result<(OwnedFd, Vec<u8>), String> {
@@ -94,11 +96,15 @@ struct Review {
     entries: usize,
     archive_bytes: u64,
     archive_limit: u64,
+    unified_indexer: bool,
     verified_bytes: u64,
     manifest_seen: bool,
     remaining: BTreeMap<String, String>,
     layout: Layout,
+    linux_binaries: &'static [&'static str],
     gateway_declared: bool,
+    sentry_declared: bool,
+    indexer_declared: bool,
     provider_report: Option<Vec<u8>>,
 }
 
@@ -112,11 +118,11 @@ struct Layout {
 }
 
 impl Layout {
-    fn report(&self) -> Value {
+    fn report(&self, expected_linux_headers: usize) -> Value {
         json!({
             "roles": self.declared_roles.as_ref() == Some(&self.roles),
             "runtimeAreas": !self.runtime_content && self.runtime_areas.len() == RUNTIME_AREAS.len(),
-            "linuxHeaders": self.linux_headers == LINUX_BINARIES.len(),
+            "linuxHeaders": self.linux_headers == expected_linux_headers,
         })
     }
 }
@@ -127,22 +133,45 @@ struct RoleCatalog {
     implemented: Vec<String>,
 }
 
-fn declared_roles(bytes: &[u8], gateway_declared: bool) -> Option<BTreeSet<String>> {
+fn declared_roles(bytes: &[u8], gateway_declared: bool, sentry_declared: bool, indexer_declared: bool) -> Option<BTreeSet<String>> {
     let catalog: RoleCatalog = serde_json::from_slice(bytes).ok()?;
     if catalog.roles.len() != 20 {
         return None;
     }
     let roles: BTreeSet<_> = catalog.roles.into_iter().collect();
     let implemented = catalog.implemented.as_slice();
-    if roles.len() == 20
-        && (implemented == ["validator"]
-            || (implemented == ["validator", "rpc_gateway"]
-                && gateway_declared
-                && roles.contains("rpc_gateway")))
+    let exact_implemented = match implemented {
+        [validator] => validator == "validator",
+        [validator, gateway] => validator == "validator" && gateway == "rpc_gateway" && gateway_declared,
+        [validator, gateway, sentry] =>
+            [validator, gateway, sentry] == ["validator", "rpc_gateway", "sentry"]
+                && gateway_declared && sentry_declared,
+        [validator, gateway, sentry, indexer] =>
+            [validator, gateway, sentry, indexer] == ["validator", "rpc_gateway", "sentry", "indexer"]
+                && gateway_declared && sentry_declared && indexer_declared,
+        _ => false,
+    };
+    if roles.len() == 20 && exact_implemented && implemented.iter().all(|role| roles.contains(role))
     {
         return Some(roles);
     }
     None
+}
+
+fn indexer_member(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 255 && !name.contains(['\\', ':', '\0'])
+        && name.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+fn indexer_files(manifest: &Value) -> Result<BTreeMap<String, String>, String> {
+    let files: BTreeMap<String, String> = serde_json::from_value(manifest["files"].clone())
+        .map_err(|_| "Invalid unified master file inventory.")?;
+    if files.is_empty() || files.len() > MEMBER_LIMIT || files.iter().any(|(name, pin)|
+        !indexer_member(name) || pin.len() != 64
+            || !pin.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))) {
+        return Err("Invalid unified master inventory paths or digests.".into());
+    }
+    Ok(files)
 }
 
 impl Review {
@@ -162,10 +191,6 @@ impl Review {
             if matches!(name.to_bytes(), b"." | b"..") {
                 continue;
             }
-            self.entries += 1;
-            if self.entries > MEMBER_LIMIT {
-                return Err("limits");
-            }
             let part = name.to_str().map_err(|_| "unsafe_member")?;
             let path = if prefix.is_empty() {
                 part.to_string()
@@ -184,7 +209,12 @@ impl Review {
             {
                 continue;
             }
-            if !safe_member(&path) || part.starts_with("._") {
+            self.entries += 1;
+            if self.entries > MEMBER_LIMIT {
+                return Err("limits");
+            }
+            let safe_path = if self.unified_indexer { indexer_member(&path) } else { safe_member(&path) };
+            if !safe_path || part.starts_with("._") {
                 return Err("unsafe_member");
             }
             match file_type {
@@ -207,6 +237,8 @@ impl Review {
                 FileType::RegularFile if metadata.st_nlink == 1 => {
                     let limit = if path == "package.json" {
                         MANIFEST_LIMIT
+                    } else if self.unified_indexer {
+                        MAX_ARCHIVE
                     } else {
                         self.archive_limit
                     };
@@ -223,7 +255,7 @@ impl Review {
                     let mut file = open_regular(folder, name, &metadata)?.take(size + 1);
                     let role_catalog = path == ROLE_CATALOG && size <= ROLE_CATALOG_LIMIT;
                     let provider_report = path == apqe::REPORT_PATH && size <= apqe::REPORT_LIMIT;
-                    let linux_binary = LINUX_BINARIES.contains(&path.as_str());
+                    let linux_binary = self.linux_binaries.contains(&path.as_str());
                     let sample_size = if role_catalog || provider_report {
                         size
                     } else if linux_binary {
@@ -249,7 +281,8 @@ impl Review {
                         self.verified_bytes += bytes;
                     }
                     if role_catalog {
-                        self.layout.declared_roles = declared_roles(&sample, self.gateway_declared);
+                        self.layout.declared_roles = declared_roles(&sample, self.gateway_declared,
+                            self.sentry_declared, self.indexer_declared);
                     }
                     if linux_binary
                         && sample.starts_with(b"\x7fELF\x02\x01\x01")
@@ -268,22 +301,36 @@ impl Review {
     }
 }
 
-pub(super) fn review(folder: &OwnedFd, manifest: &Value, manifest_sha256: &str) -> Value {
-    let Ok(remaining) = declared_files(manifest) else {
+pub(super) fn review(folder: &OwnedFd, manifest: &Value, manifest_sha256: &str, unified_indexer: bool) -> Value {
+    let Ok(remaining) = (if unified_indexer { indexer_files(manifest) } else { declared_files(manifest) }) else {
         return json!({"status":"unavailable","reason":"invalid_inventory"});
     };
-    let Ok(archive_limit)=archive_limit(manifest) else { return json!({"status":"unavailable","reason":"invalid_inventory"}); };
+    let Ok(archive_limit) = (if unified_indexer { Ok(INDEXER_ARCHIVE_LIMIT) } else { archive_limit(manifest) }) else {
+        return json!({"status":"unavailable","reason":"invalid_inventory"});
+    };
     let files = remaining.len();
     let gateway_declared = remaining.contains_key("tools/canary_rpc_relay.py");
+    let sentry_declared = remaining.contains_key("tools/rpc_sentry.py");
+    let indexer_declared = remaining.contains_key("lib/atlas/runtime/bin/node");
+    let linux_binaries = if remaining.contains_key("bin/apqe")
+        && RETIRED_APQE_BINARIES.iter().all(|name| !remaining.contains_key(*name)) {
+        CURRENT_LINUX_BINARIES
+    } else {
+        HISTORICAL_LINUX_BINARIES
+    };
     let mut review = Review {
         entries: 0,
         archive_bytes: 1024,
         archive_limit,
+        unified_indexer,
         verified_bytes: 0,
         manifest_seen: false,
         remaining,
         layout: Layout::default(),
+        linux_binaries,
         gateway_declared,
+        sentry_declared,
+        indexer_declared,
         provider_report: None,
     };
     let outcome = review.walk(folder, "", manifest_sha256).and({
@@ -295,8 +342,13 @@ pub(super) fn review(folder: &OwnedFd, manifest: &Value, manifest_sha256: &str) 
     });
     match outcome {
         Ok(()) => {
-            json!({"status":"matched","verifiedFiles":files,"verifiedBytes":review.verified_bytes,
-                "layout":review.layout.report(), "apqeProvider":apqe::review(manifest, review.provider_report.as_deref())})
+            let mut result = json!({"status":"matched","verifiedFiles":files,"verifiedBytes":review.verified_bytes,
+                "layout":review.layout.report(linux_binaries.len()),
+                "apqeProvider":apqe::review(manifest, review.provider_report.as_deref())});
+            if unified_indexer {
+                result["unifiedIndexer"] = json!(true);
+            }
+            result
         }
         Err(reason) => json!({"status":"unavailable","reason":reason}),
     }

@@ -2,12 +2,18 @@
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 app_dir="$(cd "$script_dir/../.." && pwd)"
-source_dir="$(cd "$app_dir/../../synq-language" && pwd)"
-expected_revision=01125b6470c6b49c586b7a28fe054a62e1c913c6
+source_dir="$(cd "$script_dir/../../../../../../PortableSSD/02-Synergy-Network/04-SynQ/synq-language" && pwd)"
+expected_revision=e504de35f31d58621bc21869fcdb1d99da7368ba
 if [ "$(git -C "$source_dir" rev-parse HEAD)" != "$expected_revision" ]; then
   echo 'SynQ checkout does not match the saved reviewed compiler revision' >&2; exit 1
 fi
-git -C "$source_dir" diff --exit-code -- compiler vm
+# Pin the exact compiler inputs, including the uncommitted byte encoder that
+# replaces the historical executable VM dependency in the canonical checkout.
+expected_sources=d391d1addde570a1a76683cdb9822ac211c505e2038f715d3c01c313fa3b1fd1
+actual_sources=$(cd "$source_dir" && export LC_ALL=C && shasum -a 256 compiler/Cargo.toml compiler/src/*.rs compiler/src/*.pest | shasum -a 256)
+if [ "${actual_sources%% *}" != "$expected_sources" ]; then
+  echo 'SynQ compiler source bytes differ from the reviewed inputs' >&2; exit 1
+fi
 artifact_dir="$(mktemp -d)"
 trap 'rm -rf "$artifact_dir"' EXIT
 wasm-pack build "$script_dir" --target web --release --no-opt --out-dir "$artifact_dir" --out-name synq_compiler --locked

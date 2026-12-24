@@ -88,9 +88,6 @@ importers:
       '@synergy-network/dapp-spark':
         specifier: link:../spark
         version: link:../spark
-      '@synergy-network/dapp-wallet':
-        specifier: link:../wallet
-        version: link:../wallet
 
   relay:
     dependencies:

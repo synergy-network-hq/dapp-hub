@@ -46,7 +46,6 @@ pub mod consensus_observation;
 mod gateway_admission;
 mod gateway_target;
 mod rpc_deployment;
-mod sentry_vpn_access;
 
 mod operator_auth;
 mod gateway_health;

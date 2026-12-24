@@ -2,20 +2,12 @@ import {useState} from 'react';
 import {Card, Detail, ErrorMessage, ModalDialog, Table, useResource} from '@synergy-network/portal-native/dapp-sdk';
 import {nodeNetworkRequests} from './native-services.js';
 import {installedControllerMutation} from './target-observation.js';
-import {removalRoot, removalScope, sameRemovalScope, uninstallParameters} from './offboarding.js';
+import {offboardingReview, removalRoot, removalScope, sameRemovalScope, uninstallParameters} from './offboarding.js';
 import {filterRequests} from './request-history.js';
 import {useObservationFile} from './useObservationFile.js';
 import {readSavedServiceObservation} from './validator-operations-observation.js';
 import {SavedVpnRetirementReview} from './SavedVpnRetirementReview.jsx';
 
-const dependencies = [
- {id: 'jobs', check: 'Pending jobs', next: 'Review the local dispatch journal and reconcile unresolved operations with the node operator.'},
- {id: 'chain', check: 'Chain exit and unbonding', next: 'Verify exit, stake and unsettled obligations with the chain operator. Keep tracking them until finalized.'},
- {id: 'service', check: 'Service shutdown', next: 'Confirm the managed validator is stopped through the qualified controller before retiring its signer.'},
- {id: 'vpn', check: 'VPN peer removal', next: 'Confirm the peer and its access are removed through the approved VPN control plane.'},
- {id: 'signer', check: 'Signer retirement', next: 'Verify signer retirement and the approved recovery procedure with the custody operator.'},
- {id: 'retention', check: 'Retention', next: 'Preserve required chain data, custody, and signing-safety material through an approved backup procedure before removal.'},
-];
 const columns = [
  {key: 'check', label: 'Dependency'},
  {key: 'evidence', label: 'Available evidence', render: row => row.id === 'jobs' || row.id === 'service'
@@ -67,11 +59,11 @@ function OffboardingEvidence({permitted, onOpenHistory, canRead}) {
   const {validator, observedAt, serviceState} = service.result;
   reportedService = `${validator} reported ${serviceState} in the selected observation. Capture time ${observedAt}.`;
  }
- const evidence = {jobs, service: reportedService};
+ const review = offboardingReview({jobs, service: reportedService});
 
  return <Card title="Offboarding dependencies">
   <p>Review each obligation before removing the installation. Local journal counts cover previously recorded configurations. A saved service observation describes the file’s reported validator at capture.</p>
-  <Table rows={dependencies.map(row => ({...row, evidence: evidence[row.id] ?? 'Operator evidence required.'}))} columns={columns}/>
+  <Table rows={review} columns={columns}/>
   <div className="native-actions">
    <button disabled={!permitted || (requested && journal.loading)} onClick={() => requested ? journal.reload() : setRequested(true)}>Check local unresolved dispatches</button>
    <button onClick={onOpenHistory}>Review local request history</button>

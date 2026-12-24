@@ -8,7 +8,7 @@
       "name": "Atlas",
       "desc": "Look up blocks, transactions and network activity.",
       "audience": "Everyone",
-      "status": "available",
+      "status": "coming-soon",
       "publisher": "Synergy Network",
       "category": "Explore",
       "sections": [
@@ -113,7 +113,7 @@
       "name": "Forge Projects",
       "desc": "Organize projects and compile smart contracts.",
       "audience": "Developers",
-      "status": "available",
+      "status": "coming-soon",
       "publisher": "Synergy Network",
       "category": "Develop",
       "sections": [
@@ -146,7 +146,7 @@
       "name": "Horizon",
       "desc": "Review saved AI runs and check their records.",
       "audience": "Users / Developers",
-      "status": "available",
+      "status": "coming-soon",
       "publisher": "Synergy Network",
       "category": "AI",
       "sections": [
@@ -200,7 +200,7 @@
       "name": "Keystone",
       "desc": "Follow proposals, votes and treasury decisions.",
       "audience": "Everyone",
-      "status": "available",
+      "status": "coming-soon",
       "publisher": "Synergy Network",
       "category": "Community & Governance",
       "sections": [
@@ -250,7 +250,7 @@
       "name": "Learn",
       "desc": "Find lessons and tutorials about Synergy.",
       "audience": "Everyone",
-      "status": "available",
+      "status": "coming-soon",
       "publisher": "Synergy Network",
       "category": "Explore",
       "sections": [
@@ -341,8 +341,8 @@
       "schemaVersion": 1,
       "id": "node",
       "name": "NodeNetwork",
-      "desc": "Set up and manage nodes as an authorized operator.",
-      "audience": "Authorized genesis operators; community enrollment closed",
+      "desc": "Monitor the network and manage your nodes.",
+      "audience": "Node operators",
       "status": "available",
       "publisher": "Synergy Network",
       "sections": [
@@ -398,7 +398,7 @@
       "name": "Relay",
       "desc": "Explore token swaps and liquidity across networks.",
       "audience": "Users / DeFi",
-      "status": "available",
+      "status": "coming-soon",
       "publisher": "Synergy Network",
       "category": "Assets & Finance",
       "sections": [
@@ -463,7 +463,7 @@
       "name": "Spark",
       "desc": "Plan a token or NFT project and prepare its launch.",
       "audience": "Creators",
-      "status": "available",
+      "status": "coming-soon",
       "publisher": "Synergy Network",
       "category": "Create",
       "sections": [
@@ -606,60 +606,6 @@
           ]
         }
       ]
-    },
-    {
-      "schemaVersion": 1,
-      "id": "wallet",
-      "name": "Wallet",
-      "desc": "View accounts, balances and transaction history.",
-      "audience": "Everyone",
-      "status": "available",
-      "publisher": "Synergy Network",
-      "category": "Assets & Finance",
-      "sections": [
-        "Portfolio",
-        "SNRG",
-        "Tokens",
-        "NFTs",
-        "Send",
-        "Receive",
-        "Transaction history",
-        "Cross-chain assets",
-        "Connected applications",
-        "Transaction approvals",
-        "Account management",
-        "Address book",
-        "Hardware wallets",
-        "Recovery & security"
-      ],
-      "widgets": [
-        "Portfolio balance",
-        "Wallet activity"
-      ],
-      "manifest": {
-        "schemaVersion": 1,
-        "id": "wallet",
-        "name": "Wallet",
-        "version": "0.0.1",
-        "runtime": "portal-bundled",
-        "capabilities": [
-          "readWallet",
-          "externalLinks"
-        ],
-        "widgets": [
-          {
-            "key": "balance",
-            "name": "Portfolio balance"
-          },
-          {
-            "key": "activity",
-            "name": "Wallet activity"
-          }
-        ]
-      },
-      "implementationStatus": "bundled",
-      "sourceDirectory": "wallet",
-      "release": null
     }
   ]
 }

@@ -16,15 +16,15 @@ const inventoryReasons = {
 const layoutChecks = [
  ['roles', 'Role catalog and directories', '20 distinct roles and supported implementations', 'Check the role catalog and directories'],
  ['runtimeAreas', 'Runtime and custody areas', 'All 10 required directories are empty', 'A required directory is missing or contains entries'],
- ['linuxHeaders', 'Linux x86-64 binary headers', 'All 4 required ELF headers match', 'A required ELF header is missing or differs'],
+ ['linuxHeaders', 'Linux x86-64 binary headers', 'All required ELF headers match', 'A required ELF header is missing or differs'],
 ];
 
 const apqeReasons = {
  declaration_missing: 'The manifest has no supported APQE provider declaration.',
- declaration_invalid: 'The manifest does not describe the supported portable candidate profile.',
+ declaration_invalid: 'The manifest does not describe a supported portable provider profile.',
  report_digest: 'The provider report digest differs from the manifest’s file inventory.',
  report_unavailable: 'The provider report exceeds the local review limit.',
- report_invalid: 'The build report does not describe the eight required portable candidate libraries.',
+ report_invalid: 'The build report does not describe the eight required portable provider libraries.',
  libraries_mismatch: 'The report’s library names or digests differ from the verified package inventory.',
 };
 
@@ -37,14 +37,15 @@ function LayoutChecks({layout}) {
  ))}</ul>;
 }
 
-function ApqeCandidateReview({result}) {
- if (result?.status === 'matched' && result.libraryCount === 8) {
-  return <p>The APQE portable candidate report and all eight library digests agree with this package.</p>;
+function ApqeProviderReview({result}) {
+ if (result?.status === 'matched' && result.libraryCount === 8 &&
+     typeof result.reportSha256 === 'string' && /^[a-f0-9]{64}$/.test(result.reportSha256)) {
+  return <p>The portable APQE provider report and all eight library digests match this package.</p>;
  }
  if (result?.status === 'unavailable' && Object.hasOwn(apqeReasons,result.reason)) {
-  return <p>APQE candidate check unavailable. {apqeReasons[result.reason]}</p>;
+  return <p>APQE provider check unavailable. {apqeReasons[result.reason]}</p>;
  }
- return <p>The native inspection supplied no supported APQE candidate check.</p>;
+ return <p>The native inspection supplied no supported APQE provider check.</p>;
 }
 
 function InventoryEvidence({master}) {
@@ -53,7 +54,7 @@ function InventoryEvidence({master}) {
   return <>
    <p role="status">Local files matched the manifest at inspection. Checked {result.verifiedFiles} declared files and {result.verifiedBytes} bytes.</p>
    <LayoutChecks layout={result.layout}/>
-   <ApqeCandidateReview result={result.apqeProvider}/>
+   <ApqeProviderReview result={result.apqeProvider}/>
   </>;
  }
  if (result?.status === 'unavailable' && Object.hasOwn(inventoryReasons, result.reason)) {

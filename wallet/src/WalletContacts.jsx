@@ -144,16 +144,16 @@ function ContactPreview({contact, onClose, readCurrent, onChanged, onDraftRecipi
   </Card>;
 }
 
-function openAddressBook() {
+function openAddressBook(key) {
   try {
-    return {items: readContacts(localStorage), error: ''};
+    return {items: readContacts(localStorage,key), error: ''};
   } catch (error) {
     return {items: [], error: error.message};
   }
 }
 
-export function WalletContacts({onDraftRecipient, canWrite = () => true} = {}) {
-  const [state, setState] = useState(openAddressBook);
+export function WalletContacts({onDraftRecipient, canWrite = () => true, storageKey = CONTACT_KEY, network = 'Synergy Testnet v3, chain 1266'} = {}) {
+  const [state, setState] = useState(() => openAddressBook(storageKey));
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
   const [dialog, setDialog] = useState(null);
@@ -169,7 +169,7 @@ export function WalletContacts({onDraftRecipient, canWrite = () => true} = {}) {
 
   function refresh() {
     try {
-      const items = readContacts(localStorage);
+      const items = readContacts(localStorage, storageKey);
       applyItems(items);
       return items;
     } catch (error) {
@@ -182,7 +182,7 @@ export function WalletContacts({onDraftRecipient, canWrite = () => true} = {}) {
 
   useEffect(() => {
     function storageChanged(event) {
-      if (event.key !== CONTACT_KEY && event.key !== null) return;
+      if (event.key !== storageKey && event.key !== null) return;
       if (event.storageArea && event.storageArea !== window.localStorage) return;
       if (refresh()) setStatus('Address book updated from another window.');
     }
@@ -199,7 +199,7 @@ export function WalletContacts({onDraftRecipient, canWrite = () => true} = {}) {
 
   async function commitChange(change, signal) {
     try {
-      await coordinateContactChange(change, {signal, canWrite});
+      await coordinateContactChange(change, {signal, canWrite, key: storageKey});
     } catch (error) {
       if (!signal.aborted && canWrite()) refresh();
       throw error;
@@ -208,7 +208,7 @@ export function WalletContacts({onDraftRecipient, canWrite = () => true} = {}) {
 
   function save(draft, signal) {
     return commitChange(() => {
-      applyItems(saveContact(localStorage, draft));
+      applyItems(saveContact(localStorage, draft, storageKey));
       setDialog(null);
       setStatus('Contact saved.');
     }, signal);
@@ -216,7 +216,7 @@ export function WalletContacts({onDraftRecipient, canWrite = () => true} = {}) {
 
   function remove(contact, signal) {
     return commitChange(() => {
-      applyItems(removeContact(localStorage, contact));
+      applyItems(removeContact(localStorage, contact, storageKey));
       removed.current = true;
       setDialog(null);
       setStatus('Contact removed.');
@@ -231,7 +231,7 @@ export function WalletContacts({onDraftRecipient, canWrite = () => true} = {}) {
 
   return <>
     <Card title="Contacts">
-      <p>Stored on this device for Synergy Testnet v3, chain 1266. A valid checksum does not verify identity.</p>
+      <p>Stored on this device for {network}. A valid checksum does not verify identity.</p>
       <ErrorMessage error={state.error}/>
       {!readable && state.items.length > 0 && <p>Showing the last readable address book. Refresh before using contacts.</p>}
       <div className="native-actions">

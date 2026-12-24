@@ -2,7 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {hostCompatibility,hostTargetSupported,requireTargetMode} from '../src/host-compatibility.js';
 
-const observed=(platform,localValidatorSupported=false)=>({loading:false,error:null,data:{platform,localValidatorSupported}});
+const roots={linux:'/opt/synergy',macos:'/Library/Application Support/synergy',windows:'C:\\ProgramData\\synergy'};
+const observed=(platform,localValidatorSupported=false)=>({loading:false,error:null,data:{platform,root:roots[platform],localValidatorSupported}});
 test('native platform observations separate local Linux from remote controller transport',()=>{
  for(const [platform,supported,remote,local] of [['macos',false,true,false],['linux',true,true,true],['linux',false,true,false],['windows',false,false,false],['unknown',false,false,false]]){
   const view=hostCompatibility(observed(platform,supported));
@@ -54,14 +55,16 @@ function settings(local,kind='remote'){
 test('actual target settings disables unsupported saves but preserves monitor-only and saved target',()=>{
  const html=renderToStaticMarkup(settings(observed('windows')));
  assert.match(html,/<button[^>]*disabled=""[^>]*>[\s\S]*?This computer/);
- assert.match(html,/<button[^>]*disabled=""[^>]*>[\s\S]*?Remote machine/);
- assert.match(html,/<button disabled="">Save validator target/);
+ assert.match(html,/<button[^>]*disabled=""[^>]*>[\s\S]*?Another computer/);
+ assert.match(html,/<button disabled="">Save computer/);
+ assert.match(html,/C:\\ProgramData\\synergy/);
  assert.match(html,/value="saved.example"/);
  assert.match(html,/Public network monitoring remains available/);
  const monitor=renderToStaticMarkup(settings(observed('windows'),'monitor'));
- assert.match(monitor,/<button>Save monitor-only mode/);
+ assert.match(monitor,/<button>Save view only/);
  assert.match(monitor,/node keeps running/);
  const mac=renderToStaticMarkup(settings(observed('macos')));
- assert.match(mac,/<button[^>]*aria-pressed="true"[^>]*>[\s\S]*?Remote machine/);
- assert.match(mac,/<button>Save validator target/);
+ assert.match(mac,/\/Library\/Application Support\/synergy/);
+ assert.match(mac,/<button[^>]*aria-pressed="true"[^>]*>[\s\S]*?Another computer/);
+ assert.match(mac,/<button>Save computer/);
 });

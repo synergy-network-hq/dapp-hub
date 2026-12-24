@@ -1,4 +1,4 @@
-import {isAccountReadAddress,isTransactionIdentifier} from "../../../../../../PortableSSD/02-Synergy-Network/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
+import {isAccountReadAddress, isAccountAddress, isTransactionIdentifier} from "../../../../../../PortableSSD/02-Synergy-Network/30-Shared/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
 // Wire validation only; the expected coordinate must come from independently
 // authenticated Genesis authority. Matching these fields never verifies a proof.
 // Mirrors Core synergy-rpc/r1_read.rs and protocol-types/network_r1.rs.
@@ -25,8 +25,11 @@ export function r1NetworkCoordinate(value) {
   || !decimal(value.chain_id) || value.chain_id === '0' || value.presentation_version !== 2) return fail();
  const identity = profile(value.identity_profile);
  const genesis = digest(value.genesis_commitment,'SHA3-384',48,true);
+ // Match NetworkCoordinateWire::typed_for_expected. Never infer a successor
+ // revision from the chain ID or silently upgrade a historical selection.
+ const allowed = value.chain_id === '9969' ? [3, 4, 7] : [1];
  if (identity.name !== 'APQE-NATIVE-ID' || identity.revision !== 1
-  || genesis.profile.name !== 'SYNERGY-GENESIS-R1' || genesis.profile.revision !== (value.chain_id==='9969'?3:1)) return fail();
+  || genesis.profile.name !== 'SYNERGY-GENESIS-R1' || !allowed.includes(genesis.profile.revision)) return fail();
  return {
   chain_id:value.chain_id,
   network_incarnation_commitment:digest(value.network_incarnation_commitment,'SHA3-512',64),
@@ -39,8 +42,15 @@ export function sameR1NetworkCoordinate(reported, expected) {
  try {return JSON.stringify(r1NetworkCoordinate(reported)) === JSON.stringify(r1NetworkCoordinate(expected));}
  catch {return false;}
 }
-const emptyMethods = new Set(['synergy_getBlockNumber','synergy_getFinalizedHead','synergy_getChainId','synergy_genesisHash']);
-const accountMethods = new Set(['synergy_getAccount','synergy_getBalance','synergy_getAccountNonce']);
+const emptyMethods = new Set(['synergy_getBlockNumber','synergy_getFinalizedHead','synergy_getChainId','synergy_genesisHash',
+ 'synergy_getReadiness','synergy_getHealth','synergy_getNodeStatus','synergy_syncStatus']);
+const accountMethods = new Set(['synergy_getAccount','synergy_getBalance','synergy_getAccountNonce','synergy_getNonce']);
+// AccountArgs accepts compact text only. The full48 .2. review format is
+// historical even though NetworkCoordinateWire still carries version 2.
+function validAccountSubject(text, method) {
+ return method === 'synergy_getAccountNonce' || method === 'synergy_getNonce'
+  ? isAccountAddress(text) : isAccountReadAddress(text);
+}
 const transactionMethods = new Set(['synergy_getTransaction','synergy_getTransactionReceipt','synergy_getTransactionStatus']);
 export function r1PublicReadRequest(method, args, expectedCoordinate, requestId) {
  const network = r1NetworkCoordinate(expectedCoordinate);
@@ -51,7 +61,7 @@ export function r1PublicReadRequest(method, args, expectedCoordinate, requestId)
   parsed = {};
  } else if (accountMethods.has(method)) {
   if (!object(args,['address']) && !object(args,['address','at_height'])) return fail();
-  if (typeof args.address !== 'string' || !isAccountReadAddress(args.address)
+  if (!validAccountSubject(args.address,method)
    || args.at_height != null && !decimal(args.at_height)) return fail();
   parsed = {address:args.address,...(Object.hasOwn(args,'at_height')?{at_height:args.at_height}:{})};
  } else if (transactionMethods.has(method)) {
