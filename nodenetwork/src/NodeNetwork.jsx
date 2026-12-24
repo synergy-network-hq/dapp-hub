@@ -22,7 +22,8 @@ import {ValidatorIdentityReview} from './ValidatorIdentityReview.jsx';
 import {useEffect,useRef,useState} from 'react';
 import {useNative} from "@synergy-network/portal-native/dapp-sdk";
 import {atlas,rpc,rpcValidatorRecordObservation} from "@synergy-network/portal-native/dapp-sdk";
-import {nodeNetworkHostStatus,nodeNetworkReviewMaster} from "./native-services.js";
+import {ValidatorUpdateAlert} from './ValidatorUpdateAlert.jsx';
+import {nodeNetworkController,nodeNetworkHostStatus,nodeNetworkReviewMaster} from "./native-services.js";
 import {Card,Detail,ErrorMessage,Resource,useResource} from "@synergy-network/portal-native/dapp-sdk";
 import {NodeController} from './NodeController.jsx';
 import {NetworkProvisioning, useNetworkProvisioning, publicCreationRoles, PublicNodeWorkspace, sentryRecoveryEnabled} from './NetworkProvisioning.jsx';
@@ -167,7 +168,9 @@ export function NodeNetworkApp(){
   history.current={key:pageKey,rows};
   return rows;
  },JSON.stringify([pageKey,n.snapshot?.indexUpdatedAt]));
+ const [updateRefresh, refreshUpdate] = useState(0);
  const refreshPublic=()=>{
+  refreshUpdate(tick => tick + 1);
   live.reload();if(indexAvailable)validators.reload();processing.reload();
   if(currentNetwork)n.refresh();
   if(!currentNetwork||!n.settings?.autoRefresh||activity.error)activity.reload();
@@ -176,6 +179,12 @@ export function NodeNetworkApp(){
  const controls=target&&targetSupported&&tab&&tab!=='Network'&&tab!=='Settings'&&<WorkspaceDisclosure title="Native node operations" description="Inspect first, then review each operation against the exact target. Uncertain outcomes require reconciliation." open={tab==='Management'||gatewaySelected}><NodeController key={`${JSON.stringify(target)}:${permitted}:${sentryRecoveryEnabled?JSON.stringify(selectedNetwork):'public'}`} target={target} form={gatewaySelected?gatewayDraft:form} setForm={gatewaySelected?setGatewayDraft:setForm} networkProfile={sentryRecoveryEnabled?selectedNetwork:undefined} permitted={permitted} tab={tab} master={master} localSupported={hostControl.local} operatorCredentialSupported={local.data?.platform==='macos'} onOpenDiagnostics={()=>setSection('logs')}
    selectedChainId={profile.chainId} onSelectTarget={targetSettings.selectTarget} targetScopeCurrent={targetScopeCurrent}/></WorkspaceDisclosure>;
  return <NodeNetworkPanelFrame section={section} onSectionChange={navigateSection} statusLabel={live.loading?'Checking observation network':live.error?'Observation network error':'Public network observed'} statusTone={live.data?'blue':'gray'} onRefresh={refreshPublic} refreshing={refreshing} nodeLabel={!targetSettings.snapshot?'Target settings need review':!target?'Choose a machine':target.kind==='local'?'This machine':`${target.host}:${target.port||22}`} headerActions={<div className="native-actions"><label><span className="nn-only-reader">Observation network</span><select className="scenario-select" aria-label="NodeNetwork observation network" value={profile.id} disabled={switchingNetwork} onChange={e=>selectNetwork(e.target.value)}>{n.endpoints.map(p=><option key={p.id} value={p.id} disabled={p.disabled}>{p.name} · {p.chainId}{p.disabled ? " · Coming soon" : ""}</option>)}</select></label></div>} statusItems={[{label:'Target root',value:target?.root||'No target selected'},{label:'Observation network',value:profile.name},{label:'Chain ID',value:profile.chainId},{label:'Enrollment policy',value:'Not verified'}]}>
+  {permitted && !n.recoverySuspended && Number(profile.chainId)===9969 && target && targetSupported && <ValidatorUpdateAlert
+   key={JSON.stringify([profile.chainId, profile.nic, profile.genesisHash, profile.profileSet, target, n.walletConsentSession])}
+   reviewing={section==='updates'}
+   read={() => nodeNetworkController(target, 'health')} current={targetScopeCurrent} profile={profile}
+   refresh={updateRefresh} autoRefresh={n.settings?.autoRefresh} refreshSeconds={n.settings?.refreshSeconds}
+   onUpdates={section==='updates' ? null : () => navigateSection('updates')}/>}
   {section==='settings'&&<TargetSettings selection={targetSettings} local={local}/>}
   {currentNetwork&&['settings','operations'].includes(section)&&<ValidatorProfile key={pageKey} canRead={()=>!n.recoverySuspended&&n.permit('node','readNetwork')}/>}
   {section==='settings'&&<NetworkProvisioning profiles={networkProvisioning} target={target} openGatewaySetup={sentryRecoveryEnabled?openGatewaySetup:undefined}/>}

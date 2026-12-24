@@ -8,3 +8,30 @@ test('reference chart marks only real selected samples, with gaps and keyboard e
 test('design scoping retains original card-body selectors and progressive native workflow',async()=>{const css=await readFile(new URL('../src/reference-design.css',import.meta.url),'utf8');assert.ok(css.includes('.nn-workspace .card-body'));assert.ok(!css.includes('.card-.nn-workspace'));assert.ok(css.includes('@media (max-width: 680px)'));const source=await readFile(new URL('../src/NodeNetwork.jsx',import.meta.url),'utf8');assert.ok(source.includes('Native node operations'));assert.ok(source.includes("open={tab==='Management'||gatewaySelected}"));assert.ok(source.includes('targetScopeCurrent={targetScopeCurrent}'));assert.ok(source.includes('disabled={switchingNetwork}'));assert.ok(source.includes('onChange={e=>selectNetwork(e.target.value)}'));assert.ok(source.includes('Advanced identity and saved evidence'));});
 
 test('setup uses reference journey rail without invented completion or automatic native action',async()=>{const{WorkspaceSetup,WorkspaceMonitoring}=await import(await jsx('WorkspaceTasks.jsx'));const html=renderToStaticMarkup(createElement(WorkspaceSetup,{},...Array.from({length:5},(_,i)=>createElement('button',{key:i,disabled:true},'Preserved native workflow '+i))));for(const text of ['wf-layout','wf-rail','wf-main','Setup steps','Changing pages never authorizes an action','Preserved native workflow 4','hidden=""'])assert.ok(html.includes(text),text);assert.ok(!html.includes(' complete</'));const monitor=renderToStaticMarkup(createElement(WorkspaceMonitoring,{target:null,permitted:false,onNavigate:()=>{}}));for(const text of ['Public reads are off','Catching up','Membership','Active validation','A network connection alone'])assert.ok(monitor.includes(text),text);assert.ok(!monitor.includes('Connected'));});
+
+test('community update alert keeps the private host status separate from service health', async () => {
+ const {ValidatorUpdateNotice}=await import(await jsx('ValidatorUpdateAlert.jsx'));
+ const notice={validator:'synv1'+'1'.repeat(40), stopped:null, components:[
+  {component:'PoSy', installed:'1.0.9', latest:'1.0.10', seconds:86400, expired:false},
+ ]};
+ const render=(options={})=>renderToStaticMarkup(createElement(ValidatorUpdateNotice,{notice,onUpdates:()=>{},...options}));
+ assert.equal(render({notice:null}), '');
+ assert.equal(render({notice:null, stale:true}), '');
+ const unavailable=render({notice:null, stale:true, onUpdates:null, onRetry:()=>{}});
+ assert.match(unavailable, /role="status"/);
+ assert.match(unavailable, /Update status unavailable/);
+ assert.match(unavailable, /Check again/);
+ assert.doesNotMatch(unavailable, /role="alert"|Validator stopped|update required/i);
+ assert.match(render(), /role="alert"/);
+ assert.match(render(), /Review updates/);
+ assert.match(render(), /Installed 1.0.9 · Latest 1.0.10 · 24h left at last check/);
+ notice.components[0].seconds=null;
+ assert.match(render(), /Time remaining could not be verified/);
+ Object.assign(notice.components[0], {seconds:0, expired:true});
+ assert.match(render(), /stop has not been confirmed/);
+ assert.doesNotMatch(render(), /Validator stopped/);
+ notice.stopped=true;
+ assert.match(render(), /Validator stopped/);
+ assert.doesNotMatch(render({stale:true}), /Validator stopped|deadline reached/);
+ assert.match(render({stale:true,onUpdates:null,onRetry:()=>{}}), /Check again/);
+});

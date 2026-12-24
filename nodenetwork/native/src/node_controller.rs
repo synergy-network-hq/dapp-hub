@@ -1360,6 +1360,73 @@ fn formation_preparation_reply(request: &Request, reply: &Value) -> Result<Value
 fn health_reply(reply: &Value) -> Result<Value, &'static str> {
     if reply["result"]["schema"]=="nodenetwork-gateway-health-v1"{return crate::gateway_health::reply(reply)}
     if reply["result"]["schema"]=="nodenetwork-sentry-health-v1"{return crate::rpc_deployment::sentry_health(reply)}
+    if reply["result"]["schema"] == "nodenetwork-validator-update-v1" {
+        return validator_update_reply(reply);
+    }
+    admin_health_reply(reply)
+}
+
+// The controller offers this projection only for a locally verified community
+// operator. Keep the owner account and all private host metadata out of the UI.
+fn validator_update_reply(reply: &Value) -> Result<Value, &'static str> {
+    const INVALID: &str = "The controller returned invalid validator update evidence.";
+    let envelope = &reply["result"];
+    let update = &envelope["software_releases"];
+    let hex = |v: &Value, len| v.as_str().is_some_and(|s|
+        s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    let version = |v: &Value| -> Option<[u32; 3]> {
+        let mut fields = v.as_str()?.split('.');
+        let mut numbers = [0; 3];
+        for part in &mut numbers {
+            let raw = fields.next()?;
+            *part = raw.parse().ok()?;
+            if part.to_string() != raw { return None; }
+        }
+        fields.next().is_none().then_some(numbers)
+    };
+    if reply["version"] != 1 || reply["ok"] != true
+        || !reply.as_object().is_some_and(|o| o.len() == 3)
+        || !envelope.as_object().is_some_and(|o| o.len() == 3 && o.contains_key("health"))
+        || !update.as_object().is_some_and(|o| o.len() == 6 && o.contains_key("stopped"))
+        || update["chain_id"] != 9969 || !hex(&update["nic"], 128) || !hex(&update["genesis"], 96)
+        || !update["validator_address"].as_str().and_then(|s| s.strip_prefix("synv1"))
+            .is_some_and(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(INVALID);
+    }
+    let rows = update["components"].as_array().ok_or(INVALID)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut expired = false;
+    for row in rows {
+        let name = row["component"].as_str().ok_or(INVALID)?;
+        let remaining = &row["remaining_seconds"];
+        if !row.as_object().is_some_and(|o| o.len() == 5 && o.contains_key("remaining_seconds"))
+            || !matches!(name, "Node" | "PoSy" | "QACE") || !seen.insert(name)
+            || version(&row["installed"]).ok_or(INVALID)? >= version(&row["latest"]).ok_or(INVALID)?
+            || !(remaining.is_null() || remaining.as_u64().is_some_and(|s| s <= 86400))
+            || row["stop_required"] != (remaining == 0)
+        {
+            return Err(INVALID);
+        }
+        expired |= remaining == 0;
+    }
+    if rows.is_empty() || !(update["stopped"].is_null() || expired && update["stopped"].is_boolean()) {
+        return Err(INVALID);
+    }
+    // Only project service facts through the existing admin schema. A stopped
+    // process cannot answer health queries, yet its update notice still applies.
+    let services = if envelope["health"].is_null() {
+        Value::Null
+    } else {
+        let admin = json!({"version":1,"ok":true,"result":envelope["health"]});
+        admin_health_reply(&admin)?["result"]["services"].take()
+    };
+    Ok(json!({"version":1,"ok":true,"result":{
+        "schema_version":1, "services":services, "software_releases":update
+    }}))
+}
+
+fn admin_health_reply(reply: &Value) -> Result<Value, &'static str> {
     use std::collections::HashSet;
     const UNSUPPORTED: &str = "The selected controller returned unsupported service health evidence.";
     if reply["ok"] != true {
@@ -1377,7 +1444,12 @@ fn health_reply(reply: &Value) -> Result<Value, &'static str> {
             (1..=10).contains(&pid.len()) && pid.bytes().all(|byte| byte.is_ascii_digit())
                 && (1..=39).contains(&nanos.len()) && nanos.bytes().all(|byte| byte.is_ascii_digit())
         })
-        || !admin["result"].as_object().is_some_and(|fields| fields.len() == 1) {
+        // Health on current nodes also carries runtime timing. It is not a
+        // release source and must not be forwarded into the public service DTO.
+        || !admin["result"].as_object().is_some_and(|fields| {
+            fields.len() == 1 || (fields.len() == 2 && fields.get("timekeeper_v1")
+                .is_some_and(|v| v["schema_version"] == 1))
+        }) {
         return Err(UNSUPPORTED);
     }
     let services = admin["result"]["services"].as_array()
@@ -1747,6 +1819,45 @@ async fn exchange(target:&Target,wire:&[u8],deadline:u64,control_dir:&Path,known
                  "readiness":{"status":"blocked","reason":"fixture failure details"}}
             ]}
         }})
+    }
+    #[test]
+    fn health_projects_private_community_update_with_or_without_a_running_node() {
+        let mut reply = json!({"version":1,"ok":true,"result":{
+            "schema":"nodenetwork-validator-update-v1","health":health_fixture()["result"],
+            "software_releases":{"chain_id":9969,"nic":"a".repeat(128),"genesis":"b".repeat(96),
+              "validator_address":format!("synv1{}", "a".repeat(40)),"stopped":null,
+              "components":[{"component":"PoSy","installed":"1.0.9","latest":"1.0.10",
+                             "remaining_seconds":500,"stop_required":false}]}
+        }});
+        reply["result"]["health"]["result"]["timekeeper_v1"] =
+            json!({"schema_version":1, "sample":"fixture private time"});
+        let view = health_reply(&reply).unwrap();
+        assert_eq!(view["result"]["services"][0]["health"], "degraded");
+        assert!(!view.to_string().contains("fixture private"));
+        for (path, bad) in [
+            ("/result/software_releases/components/0/latest", json!("1.0.8")),
+            ("/result/software_releases/components/0/latest", json!("1.0.010")),
+            ("/result/software_releases/components/0/latest", json!("4294967296.0.0")),
+            ("/result/software_releases/components/0/remaining_seconds", json!(86401)),
+            ("/result/software_releases/components/0/stop_required", json!(true)),
+            ("/result/software_releases/stopped", json!(true)),
+            ("/result/software_releases/chain_id", json!(99999)),
+        ] {
+            let mut invalid = reply.clone();
+            *invalid.pointer_mut(path).unwrap() = bad;
+            assert!(health_reply(&invalid).is_err(), "{path}");
+        }
+        let mut private = reply.clone();
+        private["result"]["software_releases"]["owner_wallet"] = json!("private");
+        assert!(health_reply(&private).is_err());
+        reply["result"]["health"] = Value::Null;
+        let update = &mut reply["result"]["software_releases"];
+        update["components"][0]["remaining_seconds"] = json!(0);
+        update["components"][0]["stop_required"] = json!(true);
+        update["stopped"] = json!(true);
+        let stopped = health_reply(&reply).unwrap();
+        assert!(stopped["result"]["services"].is_null());
+        assert_eq!(stopped["result"]["software_releases"]["stopped"], true);
     }
     #[test] fn health_is_an_empty_parameter_read() {
         let mut request = Request {version:1, operation:"health".into(), parameters:json!({})};

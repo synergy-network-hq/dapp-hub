@@ -170,3 +170,7 @@
 .nn-workspace .nn-name label{display:grid;gap:7px;width:min(100%,500px)}
 .nn-workspace .nn-name bdi{overflow-wrap:anywhere}
 .nn-workspace .nn-name p[role=alert]{color:#ffb4a8}
+
+.nn-workspace .nn-validator-update{border-inline-start:4px solid #edaa38;overflow-wrap:anywhere}
+.nn-workspace .nn-validator-update .card-header{flex-wrap:wrap;gap:10px}
+.nn-workspace .nn-validator-update ul{padding-inline-start:20px;margin-block:10px 0;line-height:1.65}
