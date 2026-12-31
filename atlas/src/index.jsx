@@ -2,6 +2,7 @@ import {useEffect, useRef, useState} from 'react';
 import {useNative, atlas, openExternal, snrg, Card, Resource, useResource, useAction, ErrorMessage, Table, Detail, short} from '@synergy-network/portal-native/dapp-sdk';
 import {atlasDetailUrl, checkedAtlasDetail, describeAtlasSelection} from './detail-model.js';
 import {ATLAS_NETWORK, atlasSummary} from './observations.js';
+import {readSelectedRecord} from './selected-network.js';
 
 const tabs = [
   ['blocks', 'Blocks'], ['txs', 'Transactions'], ['network/accounts', 'Accounts'],
@@ -37,6 +38,51 @@ function searchValue(value) {
 }
 
 export function AtlasApp() {
+  const n = useNative();
+  if (Number(n.endpoint.chainId) !== 9969) return <FixedAtlas/>;
+  const permitted = !n.recoverySuspended && n.permit('atlas', 'readNetwork');
+  const scope = JSON.stringify([n.endpointId,n.endpoint.rpc,n.endpoint.nic,n.endpoint.genesisHash,n.endpoint.profileSet,permitted]);
+  return <SelectedNetwork key={scope} permitted={permitted}/>;
+}
+
+function SelectedNetwork({permitted}) {
+ const n = useNative();
+ const [query, setQuery] = useState('');
+ const [lookup, setLookup] = useState('');
+ useEffect(() => {
+   const load = event => {
+     const incoming = event?.detail || localStorage.getItem('portal-native-v1:atlasLookup');
+     if (!incoming) return;
+     const value = String(incoming).replace(/^"|"$/g, '').trim();
+     setQuery(value);
+     setLookup(value);
+     localStorage.removeItem('portal-native-v1:atlasLookup');
+   };
+   load();
+   window.addEventListener('portal-atlas-lookup', load);
+   return () => window.removeEventListener('portal-atlas-lookup', load);
+ }, []);
+ const value = useResource(signal => {
+   if (!permitted) throw Error('Allow Atlas network access in Security.');
+   return readSelectedRecord(atlas, n.endpoint, lookup, signal);
+ }, lookup);
+ if (!permitted) return <p>Allow Atlas network access in Security.</p>;
+ return <Card title="Chain 9969 lookup">
+   <p>Atlas index · Chain 9969</p>
+   <form className="native-search" onSubmit={event => {
+     event.preventDefault();
+     if (query.trim() === lookup) value.reload();
+     else setLookup(query.trim());
+   }}>
+     <input aria-label="Block height or native transaction ID" placeholder="Block height or native transaction ID" value={query} onChange={event => setQuery(event.target.value)}/>
+     <button>Look up</button>
+   </form>
+   <ErrorMessage error={value.error}/>
+   {value.loading ? <p>Reading the Atlas index…</p> : !value.error && (value.data ? <Detail data={value.data}/> : <p>No matching indexed record was returned.</p>)}
+ </Card>;
+}
+
+function FixedAtlas() {
   const n = useNative();
   const [view, setView] = useState(defaultView);
   const [query, setQuery] = useState('');
