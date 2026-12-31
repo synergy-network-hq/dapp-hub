@@ -1,4 +1,4 @@
-import {isNativeAddress} from "../../../../../PortableSSD/02-Synergy-Network/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
+import {isNativeAddress} from "@synergy-network/apqe-presentation";
 import {sameValidatorIdentity} from './node-identity-text.js';
 import {unsignedObservation} from '@synergy-network/dapp-data-view/protocol-observations';
 

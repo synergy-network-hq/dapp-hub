@@ -1,4 +1,4 @@
-import {formatNativeAddress,encodeTransactionIdentifier} from "../../../../../PortableSSD/02-Synergy-Network/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
+import {formatNativeAddress,encodeTransactionIdentifier} from "@synergy-network/apqe-presentation";
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {r1NetworkCoordinate,sameR1NetworkCoordinate,r1PublicReadRequest} from '../../shared/data-view/src/r1-read-contract.js';
@@ -45,7 +45,9 @@ test('exact current envelope has no positional or legacy fallback',()=>{
  ])assert.throws(()=>r1PublicReadRequest(method,args,fixture(),'synthetic-read'));
 });
 test('full identifier case and exact block selectors survive request construction',()=>{
- const address=formatNativeAddress('synw',new Uint8Array(48).fill(11)),tx=encodeTransactionIdentifier(new Uint8Array(48).fill(7));
+ const historical=formatNativeAddress('synw',new Uint8Array(48).fill(11));
+ assert.throws(()=>r1PublicReadRequest('synergy_getAccount',{address:historical},fixture(),'read'),/Unsupported R1 public read contract/);
+ const address='synw5AEDA56215b167893e80B4fE645BA6d5Bab767DE',tx=encodeTransactionIdentifier(new Uint8Array(48).fill(7));
  assert.equal(r1PublicReadRequest('synergy_getAccount',{address},fixture(),'read').args.address,address);
  assert.equal(r1PublicReadRequest('synergy_getTransaction',{transaction_id:tx},fixture(),'read').args.transaction_id,tx);
  assert.equal(r1PublicReadRequest('synergy_getBlock',{height:'18446744073709551615'},fixture(),'read').args.height,'18446744073709551615');
