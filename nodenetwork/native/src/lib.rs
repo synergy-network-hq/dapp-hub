@@ -9,6 +9,8 @@ pub mod node_bootstrap;
 mod genesis_stage;
 pub use genesis_stage::GenesisStageReview;
 pub mod commands;
+mod community;
+mod community_release;
 pub mod request_journal;
 mod formation;
 mod r1_identity_creation;

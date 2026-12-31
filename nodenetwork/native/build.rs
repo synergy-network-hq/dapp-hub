@@ -1,4 +1,9 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=PORTAL_COMMUNITY_CATALOG_SHA256");
+    if let Ok(pin)=std::env::var("PORTAL_COMMUNITY_CATALOG_SHA256") {
+        assert!(pin.len()==64 && pin.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')),"Invalid community installer digest");
+        println!("cargo:rustc-env=PORTAL_COMMUNITY_CATALOG_SHA256={pin}");
+    }
     let engine=std::env::var("SYNERGY_NODE_ENGINE_ROOT").unwrap_or_else(|_|"/Volumes/PortableSSD/02-Synergy-Network/10-Consensus/20-Repositories/testnet-9969/01-Core-Protocol/node-platform/tools/linux-node".into());
     let source=std::path::Path::new(&engine).join("bootstrap.py");
     assert!(source.is_file(),"Build requires canonical NodeNetwork bootstrap.py; set SYNERGY_NODE_ENGINE_ROOT to the qualified shared engine.");

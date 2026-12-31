@@ -412,10 +412,14 @@ pub(super) fn bootstrap_host_pin(target:&Target,directory:&Path)->Result<std::pa
 }
 
 pub(super) fn profile_host_identity(target:&Target,path:&Path)->Result<(String,String),String>{
+    if !cfg!(debug_assertions){return Err("Select one verified physical SSH host pin".into())}
+    read_reviewed_host_identity(target,path)
+}
+fn read_reviewed_host_identity(target:&Target,path:&Path)->Result<(String,String),String>{
     use base64::{engine::general_purpose::{STANDARD,STANDARD_NO_PAD},Engine};
     use std::io::Read;
     let metadata=path.symlink_metadata().map_err(|_|"Verified SSH host identity is unavailable")?;
-    if !cfg!(debug_assertions)||target.kind!="remote"||target.guest.is_some()||!metadata.is_file()
+    if target.kind!="remote"||target.guest.is_some()||!metadata.is_file()
       ||metadata.len()==0||metadata.len()>2048{return Err("Select one verified physical SSH host pin".into());}
     let mut raw=String::new();
     std::fs::File::open(path).and_then(|f|f.take(2049).read_to_string(&mut raw))
@@ -444,7 +448,9 @@ fn profile_host_pin(target:&Target,directory:&Path)->Result<Option<std::path::Pa
             return Err("Unsafe approved profile host pin".into());
         }
     }
-    profile_host_identity(target,&path)?;
+    // Previously retained public pins remain authoritative in a signed
+    // desktop build. The independent qualification input stays debug-only.
+    read_reviewed_host_identity(target,&path)?;
     Ok(Some(path))
 }
 

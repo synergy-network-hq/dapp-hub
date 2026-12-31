@@ -387,11 +387,24 @@ where Read:Future<Output=Result<Value,String>>,Stage:Future<Output=Result<Value,
  dispatch.finish(&outcome).map_err(|_|"Genesis staging outcome could not be saved. Review the target before another change.")?;
  outcome
 }
+pub use crate::community::ControllerTarget;
+
+/// Called exclusively by Portal's native Wallet channel after the answer is
+/// authenticated. A webview cannot supply an authorization to this function.
+pub async fn submit_wallet_approval(window:tauri::WebviewWindow,app:tauri::AppHandle,target:ControllerTarget,request_json:String,envelope:Value)->Result<Value,String>{
+ main_only(&window)?;
+ crate::community::submit(app,target,request_json,envelope).await
+}
+
 #[tauri::command]
-pub async fn portal_nodenetwork_controller(window:tauri::WebviewWindow,app:tauri::AppHandle,target:node_controller::Target,mut request:node_controller::Request)->Result<Value,String>{
- if target.host.as_deref()==Some("167.86.83.83") || target.host.as_deref()==Some("synergy-devrpc") { return Err("Internal Synergy Gateway is outside user NodeNetwork".into()); }
+pub async fn portal_nodenetwork_controller(window:tauri::WebviewWindow,app:tauri::AppHandle,target:ControllerTarget,mut request:node_controller::Request)->Result<Value,String>{
  use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
  main_only(&window)?;
+ if matches!(request.operation.as_str(),"provision.start"|"provision.status"){
+  return crate::community::request(app,target,request).await;
+ }
+ let target=target.legacy()?;
+ if target.host.as_deref()==Some("167.86.83.83") || target.host.as_deref()==Some("synergy-devrpc") { return Err("Internal Synergy Gateway is outside user NodeNetwork".into()); }
  target.validate()?;
  if request.operation=="repair_controller_ssh" {
   if request.version!=1{return Err("Unsupported SSH repair request".into())}
@@ -3011,5 +3024,5 @@ pub async fn portal_nodenetwork_identity_proof(window:tauri::WebviewWindow,app:t
  }).await.map_err(|_|"Native public identity plan inspection interrupted")??;
  let Some(request)=selected else{return Ok(None)};
  let request=if observation.is_some(){crate::r1_identity_proof::observation_request(&request)?}else{request};
- portal_nodenetwork_controller(window,app,target,request).await.map(Some)
+ portal_nodenetwork_controller(window,app,target.into(),request).await.map(Some)
 }

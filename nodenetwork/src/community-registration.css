@@ -1,0 +1,23 @@
+.nn-register,.nn-receipt{display:grid;gap:16px;min-width:0}
+.nn-register :is(h3,p,dl,dt,dd){margin:0}
+.nn-register section{display:grid;gap:12px}
+.nn-register :is(p,dd,summary){font-size:14px;line-height:1.55}
+.nn-register .nn-action{justify-self:start}
+.nn-register-fields{display:grid;gap:0;min-width:0}
+.nn-register-fields>div{display:grid;grid-template-columns:minmax(110px,23%) minmax(0,1fr);align-items:baseline;gap:12px;padding:10px 0;border-bottom:1px solid color-mix(in srgb,currentColor 12%,transparent)}
+.nn-register-fields dt{font-size:13px;opacity:.8}
+.nn-register-fields dd{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.nn-register-fields dd span{font:13px/1.55 ui-monospace,monospace;overflow-wrap:anywhere;user-select:text}
+.nn-register-fields dd button{font-size:12px;padding:4px 9px;min-height:28px}
+.nn-register .nn-guidance>div{min-width:0;overflow-wrap:anywhere}
+.nn-register .nn-text{margin-top:8px}
+.nn-register .nn-actions{flex-wrap:wrap}
+.nn-receipt .nn-guidance{border-color:color-mix(in srgb,#24dcb4 50%,transparent);background:color-mix(in srgb,#24dcb4 9%,transparent)}
+.nn-receipt .nn-guidance strong{font-size:17px}
+.nn-register details summary{cursor:pointer}
+.nn-guide .wf-step .nn-finished{margin-left:auto;color:var(--accent,#33dabb)}
+.nn-path .nn-observation{font-size:12px;opacity:.9;font-weight:600}
+@media(max-width:980px){
+ .nn-register-fields>div{grid-template-columns:minmax(0,1fr);gap:3px}
+ .nn-register .nn-action{justify-self:stretch;white-space:normal}
+}

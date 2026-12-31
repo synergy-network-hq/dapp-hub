@@ -375,7 +375,9 @@
         "version": "0.0.1",
         "runtime": "portal-bundled",
         "capabilities": [
-          "readNetwork"
+          "readNetwork",
+          "readWallet",
+          "requestTransactions"
         ],
         "widgets": [
           {
