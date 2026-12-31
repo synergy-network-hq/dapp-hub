@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "security-center",
   "name": "Security Center",
-  "desc": "Permissions, sessions, connections and security state",
+  "desc": "Review connected apps, active sessions and permissions.",
   "audience": "Everyone",
   "status": "coming-soon",
   "publisher": "Synergy Network",

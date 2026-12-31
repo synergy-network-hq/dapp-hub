@@ -25,5 +25,9 @@
     "@tauri-apps/api": {
       "optional": true
     }
+  },
+  "dependencies": {
+    "@synergy-network/apqe-presentation": "git+https://github.com/synergy-network-hq/testnet-9969.git#cbd881c874ceecfc4b6271b868f788e9b34624bb&path:21-Aegis-Engine/synergy-address-engine/bindings/javascript",
+    "@synergy-network/dapp-data-view": "link:../shared/data-view"
   }
 }
