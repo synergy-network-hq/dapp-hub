@@ -10,7 +10,9 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import platform
 import re
+import subprocess
 import tarfile
 import tempfile
 
@@ -45,13 +47,52 @@ def read(path, digest):
     return data
 
 
+# Immutable public Ubuntu x86_64 runtime for cross-host release assembly.
+# The local Linux build uses the same dispatcher directly.
+PROBE_IMAGE = 'ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd'
+
+
 def registration_operations(apqe):
-    # The shipped Linux dispatcher takes these exact NODE-OPS-1 command
-    # names. Check the authenticated executable at assembly, never the UI,
-    # an untrusted host version, or a separate operator setting. This check
-    # gives early feedback only. APQE still validates the actual operation.
-    return all(command in apqe for command in
-               (b'provision.start', b'provision.status', b'provision.resume'))
+    """Exercise authenticated Linux commands with malformed input and no role."""
+    probes = {
+        'provision.start': b'apqe: Registration evidence differs\n',
+        'provision.status': b'apqe: Registration evidence differs\n',
+        'provision.resume': b'apqe: Protected native review root required\n',
+    }
+    results = []
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        binary = root/'apqe'
+        with binary.open('xb') as f:
+            f.write(apqe)
+        binary.chmod(0o555)
+        if platform.system() == 'Linux' and platform.machine() == 'x86_64':
+            runner = [str(binary)]
+            role = str(root/'absent')
+            environment = {}
+        else:
+            # The target cannot read host state, reach any network, or install.
+            # Its only input is a private copy of the verified executable.
+            runner = ['docker', 'run', '--rm', '--pull=never', '--platform=linux/amd64',
+                      '--read-only', '--network=none', '--cap-drop=ALL', '--user=65534:65534',
+                      '--security-opt=no-new-privileges', '--mount',
+                      'type=bind,src='+str(binary)+',dst=/usr/local/bin/apqe,readonly',
+                      '--entrypoint=/usr/local/bin/apqe', '-i', PROBE_IMAGE]
+            role = '/absent'
+            environment = None
+        for command, expected in probes.items():
+            attempt = subprocess.run([*runner, command, role], input=b'{}', cwd=root,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     env=environment)
+            unknown = ('apqe: native cryptographic command '+command+
+                       ' is fail-closed until its role-bound explicit APQE implementation '
+                       'is available; embedded and historical compatibility providers are forbidden\n').encode()
+            require(attempt.returncode == 1 and not attempt.stdout
+                    and attempt.stderr in (expected, unknown),
+                    'Unable to establish APQE dispatcher support for '+command)
+            results.append(attempt.stderr == expected)
+        require(binary.read_bytes() == apqe, 'APQE command probe executable changed')
+    return all(results)
 
 
 def name_ok(key):
