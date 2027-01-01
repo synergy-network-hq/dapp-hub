@@ -22,6 +22,42 @@ test('setup starts at the machine step without authorizing installation or repor
  assert.ok(!monitor.includes('Connected'));
 });
 
+test('ordinary setup never renders engineering file review; exact authenticated engineering fixture retains optional diagnostics',async()=>{
+ const {EngineeringSetupDiagnostics}=await import(await jsx('WorkspaceTasks.jsx'));
+ const receipt={version:'0.7.0',releaseSha256:'a'.repeat(64)};
+ const n={engineeringNode:{installed:receipt},installedVersions:{node:receipt.version},activationIds:{node:'engineering-'+receipt.releaseSha256}};
+ const controls=Object.fromEntries(['software','controls','identity','history'].map(key=>[key,createElement('button',{key},'Engineering file review '+key)]));
+ const render=(step,extra={})=>renderToStaticMarkup(createElement(EngineeringSetupDiagnostics,{step,n,native:true,permitted:true,engineeringActivation:receipt,...controls,...extra}));
+ for(const step of [0,1,2,3,4]){
+  for(const extra of [{native:false},{engineeringActivation:null},{n:{}},{n:{...n,recoverySuspended:true}},{permitted:false},
+   {engineeringActivation:{...receipt,releaseSha256:'b'.repeat(64)}},{engineeringActivation:{...receipt,version:'0.8.0'}},
+   {n:{...n,activationIds:{node:'source-preview'}}},{n:{...n,installedVersions:{node:'0.8.0'}}}])
+   assert.equal(render(step,extra),'');
+ }
+ assert.match(render(1),/Engineering software diagnostics/);
+ assert.match(render(1),/Engineering file review software/);assert.match(render(1),/Engineering file review controls/);
+ assert.doesNotMatch(render(1),/Engineering file review identity/);
+ assert.match(render(2),/Engineering saved-identity diagnostics/);
+ assert.match(render(2),/Engineering file review identity/);assert.match(render(2),/Engineering file review history/);
+ assert.equal(render(3),'');
+});
+
+test('ordinary community setup still offers the legitimate native installation review without engineering files',async()=>{
+ const {CommunityRegistration}=await import(await jsx('CommunityRegistration.jsx'));
+ const target={kind:'local'};
+ const preview={active:false,preflight_available:true,installed:false,role_root:'/synthetic/selected',release_id:'reviewed-fixture'};
+ const base={step:1,target,selectedNetwork:true,permitted:true,go:()=>{}};
+ const render=flow=>renderToStaticMarkup(createElement(CommunityRegistration,{...base,flow}));
+ const browser=render({native:false,progress:null});
+ assert.match(browser,/Open Portal Desktop/);
+ assert.doesNotMatch(browser,/Install and create identity|engineering|master folder|provider file/i);
+ const ordinary=render({native:true,available:true,destination:target,progress:preview,connected:false,readWallet:false});
+ assert.match(ordinary,/Ready to install/);
+ assert.match(ordinary,/Install and create identity/);
+ assert.match(ordinary,/signed node software/);
+ assert.doesNotMatch(ordinary,/engineering|master folder|provider file/i);
+});
+
 test('community update alert keeps the private host status separate from service health', async () => {
  const {ValidatorUpdateNotice}=await import(await jsx('ValidatorUpdateAlert.jsx'));
  const notice={validator:'synv1'+'1'.repeat(40), stopped:null, components:[
