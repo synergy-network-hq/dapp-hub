@@ -77,6 +77,30 @@ impl Journal {
         lock.try_lock().map_err(|_| BUSY)?;
         Ok(lock)
     }
+    // Observe the existing lifecycle lock only. A status query must never
+    // create a role directory, start a writer or persist a new authority.
+    pub fn writer_active(&self) -> Result<bool, String> {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = match opts.open(self.0.join("active.lock")) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(_) => return Err(STORE.into()),
+        };
+        if !file.metadata().map_err(|_| STORE)?.is_file() {
+            return Err(STORE.into());
+        }
+        match file.try_lock_shared() {
+            Ok(()) => Ok(false),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+            Err(std::fs::TryLockError::Error(_)) => Err(STORE.into()),
+        }
+    }
     fn load(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
         let path = self.0.join(name);
         let meta = match path.symlink_metadata() {
@@ -275,10 +299,15 @@ mod tests {
             nic_hex: "01".repeat(64),
             genesis_digest: "04".repeat(48),
         };
+        assert!(!j.writer_active().unwrap());
+        assert!(!dir.exists());
         let worker = j.writer().unwrap();
         j.ensure(&p).unwrap();
+        let observer = Journal(dir.clone());
+        assert!(observer.writer_active().unwrap());
         assert!(j.writer().is_err());
         drop(worker);
+        assert!(!observer.writer_active().unwrap());
         let recovered = Journal(dir.clone());
         let worker = recovered.writer().unwrap();
         assert_eq!(
@@ -302,6 +331,45 @@ mod tests {
             .bind_signed(&"05".repeat(32), &format!("0x{}", "04".repeat(48)))
             .is_err());
         drop(worker);
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn detached_dispatch_is_progress_until_writer_exits() {
+        use super::super::local_progress;
+        let dir = std::env::temp_dir()
+            .join(format!("nodenetwork-{}", random_id().unwrap()))
+            .join("role");
+        let journal = Journal(dir.clone());
+        let plan = Plan {
+            request_id: random_id().unwrap(),
+            owner_wallet: None,
+            review_sha256: "11".repeat(32),
+            nic_hex: "22".repeat(64),
+            genesis_digest: "33".repeat(48),
+        };
+        let worker = journal.writer().unwrap();
+        journal.ensure(&plan).unwrap();
+        let observed = Journal(dir.clone());
+        let observe = |ready| {
+            let current = observed.current().unwrap().unwrap();
+            local_progress(&current, ready, observed.writer_active().unwrap())["result"].clone()
+        };
+        for (ready, stage) in [(false, "installation"), (true, "identity")] {
+            let progress = observe(ready);
+            assert_eq!(progress["status"], "RUNNING");
+            assert_eq!(progress["condition_code"], "PROVISIONING");
+            assert_eq!(progress["stage"], stage);
+            assert_eq!(progress["request_id"], plan.request_id);
+            for missing in ["review_sha256", "observed_generation", "validator_id", "registration"] {
+                assert!(progress.get(missing).is_none());
+            }
+        }
+        drop(worker);
+        let interrupted = observe(false);
+        assert_eq!(interrupted["condition_code"], "RECONCILE_REQUEST");
+        assert_eq!(interrupted["request_id"], plan.request_id);
+        assert_eq!(interrupted["review_sha256"], plan.review_sha256);
         fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 

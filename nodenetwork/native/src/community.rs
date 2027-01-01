@@ -136,6 +136,21 @@ fn pending(plan: &Plan, stage: &str, condition: &str) -> Value {
     reply(result)
 }
 
+// Only the installed APQE can establish identity and registration. A
+// detached install retaining this request's lock is still running, even
+// after the bounded NOP05 reply window. Never offer a second start then.
+fn local_progress(plan: &Plan, installed: bool, running: bool) -> Value {
+    let stage = if installed { "identity" } else { "installation" };
+    if running {
+        let mut result = pending(plan, stage, "PROVISIONING");
+        result["result"]["status"] = json!("RUNNING");
+        return result;
+    }
+    let mut result = pending(plan, stage, "RECONCILE_REQUEST");
+    result["result"]["review_sha256"] = json!(plan.review_sha256);
+    result
+}
+
 impl Session {
     fn review(&self, owner: Option<&Owner>) -> String {
         let signed = &self.selected;
@@ -150,20 +165,6 @@ impl Session {
         });
         format!("{:x}", Sha256::digest(subject.to_string().as_bytes()))
     }
-    fn resume(&self, plan: &Plan) -> Value {
-        let mut reply = pending(
-            plan,
-            if self.probe.ready {
-                "identity"
-            } else {
-                "installation"
-            },
-            "RECONCILE_REQUEST",
-        );
-        reply["result"]["review_sha256"] = json!(plan.review_sha256);
-        reply
-    }
-
     fn id(&self, id: String, owner_wallet: Option<Owner>) -> Plan {
         Plan {
             request_id: id,
@@ -229,7 +230,7 @@ impl Session {
         self.journal.reconcile(p)?;
         Ok(reply(p))
     }
-    async fn inspect(&self, status: Status) -> Result<Value, String> {
+    async fn inspect(mut self, status: Status) -> Result<Value, String> {
         let requested = status.request_id;
         let local = self.current()?;
         if requested
@@ -246,6 +247,23 @@ impl Session {
             {
                 return Err(MISMATCH.into());
             }
+        }
+        // The role probe preceded the journal lookup. A detached writer
+        // may have completed during that probe. Recheck a negative probe
+        // after lock release before offering recovery for this exact plan.
+        let running = local.is_some() && self.journal.writer_active()?;
+        if local.is_some() && !self.probe.ready && !running {
+            let mut fresh = self.host.probe().await?;
+            fresh.apply_history(&self.selected);
+            if fresh.scope != self.probe.scope
+                || fresh.role_root != self.probe.role_root
+                || fresh.platform != self.probe.platform
+                || fresh.arch != self.probe.arch
+                || !fresh.matches(&self.selected)
+            {
+                return Err(host::DIFFERENT.into());
+            }
+            self.probe = fresh;
         }
         let id = requested
             .as_deref()
@@ -273,7 +291,14 @@ impl Session {
             return Ok(result);
         }
         if let Some(plan) = local {
-            return Ok(self.resume(&plan));
+            if self.current()?.as_ref() != Some(&plan) {
+                return Err(wire::UNCERTAIN.into());
+            }
+            return Ok(local_progress(
+                &plan,
+                self.probe.ready,
+                running || self.journal.writer_active()?,
+            ));
         }
         if requested.is_some() {
             return Err("The selected role has no retained operation for this request.".into());
@@ -426,7 +451,7 @@ impl Session {
                 // Reconcile on the role before assigning an identity or
                 // submitting an owner choice. A completed offline identity
                 // accepts one owner, with the same operation request ID.
-                if let Some(active) =
+                let existing_identity = if let Some(active) =
                     tokio::time::timeout_at(deadline, self.status(None, owner.as_ref()))
                         .await
                         .map_err(|_| wire::UNCERTAIN)??
@@ -438,7 +463,10 @@ impl Session {
                     {
                         return Ok(retained);
                     }
-                }
+                    true
+                } else {
+                    false
+                };
                 let plan = self.id(
                     match local.as_ref() {
                         Some(p) => p.request_id.clone(),
@@ -465,14 +493,17 @@ impl Session {
                 // Retain before sending and retain the lock in the detached
                 // one-use dispatch even if its response times out.
                 self.journal.ensure(&plan)?;
-                let wait = self.resume(&plan);
+                let wait = local_progress(&plan, self.probe.ready, true);
                 let task = tauri::async_runtime::spawn(async move {
                     let _hold = writer;
                     self.start(plan, approval).await
                 });
                 match tokio::time::timeout_at(deadline, task).await {
                     Ok(Ok(result)) => result,
-                    _ => Ok(wait),
+                    // Do not downgrade previously authenticated APQE
+                    // evidence to a local-only observation on owner binding.
+                    Err(_) if !existing_identity => Ok(wait),
+                    Err(_) | Ok(Err(_)) => Err(wire::UNCERTAIN.into()),
                 }
             }
             Action::Deliver(answer) => {
