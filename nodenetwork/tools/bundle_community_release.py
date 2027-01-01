@@ -145,8 +145,10 @@ def history(directory):
         name = path.relative_to(directory).as_posix()
         require(name in ('network/r1/service-transport-upgrade.cbor',
                          'network/r1/service-transport-upgrade-history.json') or re.fullmatch(
-                    r'(?:network/r1/service-history/[a-f0-9]{64}/)?(?:package\.json|lib/apqe/'
-                    r'(?:r1-execution-(?:selection|catalog)\.cbor|processing-[a-zA-Z0-9_.-]+))', name),
+                    r'(?:network/r1/service-history/[a-f0-9]{64}/)?(?:package\.json|'
+                    r'network/r1/release-manifest(?:-signatures)?\.cbor|'
+                    r'lib/apqe/(?:(?:r1-execution-(?:selection|catalog)|release-root-policy)\.cbor'
+                    r'|processing-[a-zA-Z0-9_.-]+))', name),
                 'Unsupported public execution history member')
         originals[HISTORY+name] = (path, digest_file(path))
     require(HISTORY+'network/r1/service-transport-upgrade.cbor' in originals and
