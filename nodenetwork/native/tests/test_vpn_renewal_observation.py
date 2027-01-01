@@ -1,6 +1,7 @@
 """Exercise the exact pure host-observer branch with disposable local fixtures."""
 import ast,contextlib,copy,hashlib,json,sys,tempfile,time,types,unittest
 from pathlib import Path
+import os
 from unittest.mock import patch
 SOURCE=Path(__file__).resolve().parents[1]/'src/upgrade_observation.py'
 main=next(n for n in ast.parse(SOURCE.read_text()).body if isinstance(n,ast.FunctionDef) and n.name=='main')
@@ -25,7 +26,7 @@ class Observation(unittest.TestCase):
   life=types.SimpleNamespace(_lifecycle_lock=locked)
   self.env={'exact_complete':True,'intent':None,'mismatch':[],'error':None,'preservation':lambda:{'unchanged':True},'preserved':{'unchanged':True},'wire':{'vpn_renewal_unused':'c'*64,'challenge':'a'*64},'request_digest':lambda r:digest(json.dumps(r,sort_keys=True,separators=(',',':')).encode()),'c':c,'life':life,'root':root,'control':control,'json':json,'pin':digest,'policy':self.policy,'public':lambda p:p.read_bytes(),'policy_bytes':b'original-policy','time':time}
  def run_branch(self):
-  source=Path('/Volumes/PortableSSD/02-Synergy-Network/01-Core-Protocol/node-platform/tools/linux-node/vpn.py');helper=next(n for n in ast.parse(source.read_text()).body if isinstance(n,ast.FunctionDef) and n.name=='_same_profile_identity')
+  source=Path(os.environ.get('SYNERGY_NODE_ENGINE_ROOT', '/Volumes/PortableSSD/02-Synergy-Network/10-Consensus/20-Repositories/testnet-9969/01-Core-Protocol/node-platform/tools/linux-node')) / 'vpn.py';helper=next(n for n in ast.parse(source.read_text()).body if isinstance(n,ast.FunctionDef) and n.name=='_same_profile_identity')
   def require(condition,message):
    assert self.locked and condition,message
   namespace={'Path':Path,'_profile_json':lambda p:json.loads(p.read_text()),'require':require};exec(compile(ast.Module(body=[helper],type_ignores=[]),str(source),'exec'),namespace)
