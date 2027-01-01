@@ -154,10 +154,16 @@ pub(super) fn reconciliation(request:&Request,value:&Value)->Result<&'static str
   Request{version:1,operation:"gateway_target_commission".into(),parameters:json!({"admission_json":a,"admission_sha256":digest(a.as_bytes()),"configuration_json":c,"configuration_sha256":digest(c.as_bytes())})}
  }
  #[test]fn requests_are_exact_and_no_custody_or_service_operation_is_accepted(){
-  let r=commission();assert_eq!(r.validate(),Ok(true));
-  for (key,v)in [("admission_sha256",json!("0".repeat(64))),("configuration_json",json!("{}")),("unlock",json!("private"))]{let mut bad=r.clone();bad.parameters[key]=v;assert!(bad.validate().is_err())}
-  let mut r=Request{version:1,operation:"gateway_target_generate".into(),parameters:json!({"genesis_sha256":"a".repeat(64)})};assert_eq!(r.validate(),Ok(true));
-  for op in ["gateway_target_start","gateway_target_copy_keys","gateway_target_reset"]{r.operation=op.into();assert!(r.validate().is_err())}
+  let r=commission();
+  let internal=Err("Internal Gateway/Sentry management is outside user NodeNetwork".to_string());
+  let parsed=if cfg!(debug_assertions){Ok(true)}else{Err("Gateway target provisioning is isolated engineering only".to_string())};
+  assert_eq!(validate(&r),parsed);
+  assert_eq!(r.validate(),internal);
+  for (key,v)in [("admission_sha256",json!("0".repeat(64))),("configuration_json",json!("{}")),("unlock",json!("private"))]{let mut bad=r.clone();bad.parameters[key]=v;assert!(validate(&bad).is_err());assert_eq!(bad.validate(),internal)}
+  let mut r=Request{version:1,operation:"gateway_target_generate".into(),parameters:json!({"genesis_sha256":"a".repeat(64)})};
+  assert_eq!(validate(&r),parsed);
+  assert_eq!(r.validate(),internal);
+  for op in ["gateway_target_start","gateway_target_copy_keys","gateway_target_reset"]{r.operation=op.into();assert!(validate(&r).is_err());assert_eq!(r.validate(),internal)}
  }
  #[test]fn public_status_cannot_claim_activation_or_unaudited_identity(){
   for state in ["ready","identity_ready","commissioned"]{assert!(review(&status(state),false).is_ok())}
@@ -183,11 +189,21 @@ pub(super) fn reconciliation(request:&Request,value:&Value)->Result<&'static str
   let original=Request{version:1,operation:"gateway_install".into(),parameters:json!({"release_id":"candidate-1","manifest_sha256":"a".repeat(64),"network_id":"synergy-posy-canary-test","chain_id":99999,"node_name":"gateway-01"})};
   let read=Request{version:1,operation:"gateway_install_status".into(),parameters:json!({"request_sha256":original.approval_id()})};
   let receipt=json!({"format":"synergy-universal-linux-v1","root":"/opt/synergy","role":"rpc_gateway","network_id":"synergy-posy-canary-test","chain_id":99999,"node_name":"gateway-01","package_sha256":"a".repeat(64),"package_files":{"bin/synergy-node":"b".repeat(64)},"consensus_started":false,"host_integrations":[]});
-  let acknowledged=crate::node_controller::mutation_acknowledgement(&original,json!({"version":1,"ok":true,"result":receipt.clone()})).unwrap();
+  // Retained receipts are decodable without permitting a new dispatch or recovery.
+  let reply=json!({"version":1,"ok":true,"result":receipt.clone()});
+  let acknowledged=crate::node_controller::gateway_install_reply(&original,&reply).unwrap();
+  let internal=Err("Internal Gateway/Sentry management is outside user NodeNetwork".to_string());
+  assert_eq!(original.validate(),internal);
+  assert_eq!(read.validate(),internal);
+  assert!(crate::node_controller::mutation_acknowledgement(&original,reply.clone()).is_err());
+  for (field,changed) in [("role",json!("validator")),("package_sha256",json!("9".repeat(64))),("node_name",json!("other"))]{
+   let mut bad=reply.clone();bad["result"][field]=changed;
+   assert!(crate::node_controller::gateway_install_reply(&original,&bad).is_err());
+  }
   assert_eq!(acknowledged["result"]["schema"],"nodenetwork-installed-gateway-v1");
   assert!(acknowledged["result"].get("package_files").is_none());
   let v=json!({"schema":"nodenetwork-gateway-install-status-v1","request_sha256":original.approval_id(),"request":original.canonical(),"installation":receipt,"origin_verified":true,"install_audit_verified":true,"grant_absent":true,"services_started":false});
-  assert_eq!(installation_status(&read,&v).unwrap()["installation"]["schema"],"nodenetwork-installed-gateway-v1");
+  assert!(installation_status(&read,&v).is_err());
   for(k,changed)in [("grant_absent",json!(false)),("install_audit_verified",json!(false)),("request_sha256",json!("9".repeat(64))),("extra",json!(true))]{let mut bad=v.clone();bad[k]=changed;assert!(installation_status(&read,&bad).is_err())}
   let mut bad=v;bad["installation"]["role"]=json!("validator");assert!(installation_status(&read,&bad).is_err());
  }

@@ -358,77 +358,76 @@ pub(super) fn authorization_diagnostic(value:&Value)->Option<(&str,&str)>{
  let phase=value["phase"].as_str()?;let reason=value["reason"].as_str()?;
  (value.as_object()?.len()==2&&AUTHORIZATION_PHASES.contains(&phase)&&(AUTHORIZATION_REASONS.iter().any(|(_,r)|*r==reason)||AUTHORIZATION_EXCEPTION_REASONS.contains(&reason))).then_some((phase,reason))
 }
-fn authorization_observer_source(script:&str)->Result<String,String>{
- if !script.contains("def stage_engineering_authorization("){return Ok(script.to_owned())}
- let start=script.find("def stage_engineering_authorization(").ok_or("Authorization diagnostic source unavailable")?;
- let end=start+script[start..].find("\n\ndef retiring_update_members(").ok_or("Authorization diagnostic source boundary unavailable")?;
- let mut body=script[start..end].to_owned();
- let anchors=[
-  ("entry","    import ctypes\n"),("engine","    for name in enrolled_engine(policy):\n"),
-  ("lock","        authorization_lifecycle_lock(lock,wire,pin,not prepare_gateway_stage and not repair_gateway_controller)\n"),
-  ("inventory","        control_inventory(ROOT)\n"),("reconciliation","        previous=policy.get('engineering_authorization')\n"),
-  ("document","        doc=authorization_document(wire['authorization'],pin,int(time.time()))\n"),
-  ("continuation","        if continuation:\n"),("inputs","        inputs=authorization_inputs(doc,wire['artifacts'])\n"),
-  ("audit","        consumed=set()\n"),("grants","        expired_grants=[];retained_commission_grants={}\n"),
-  ("pending","        require(not (old/HOST_REMOVAL).exists()"),("release","        selected=policy.get('releases',{}).get(doc['release_id'])\n"),
-  ("receipt","        receipt_path=ROOT/'installation.json'\n"),("node","        status=_unit_state('synergy-node.service')\n"),
-  ("guest","        guest_manager=None\n"),("quiescence","        if not active and not gateway_policy_only and not service_use:\n"),
-  ("requests","        requests=[];seen=set()\n"),("predecessor","        predecessor=authorization_tree_digest(old)\n"),
-  ("copy","            shutil.copytree(old,replacement)\n"),("input_exchange","            for name,data in inputs.items():\n"),
-  ("grant_write","            for request,key in requests:\n"),("sync","            for path in replacement.rglob('*'):\n"),
-  ("exchange","            exchange=ctypes.CDLL(None,use_errno=True).renameat2\n"),
-  ("verification","            exchanged=True;sync_directory(ROOT/'tmp');control_inventory(ROOT)\n"),
-  ("cleanup","            shutil.rmtree(replacement);sync_directory(ROOT/'tmp')\n")
- ];
- for(phase,anchor)in anchors{
-  let line_anchor=format!("\n{anchor}");
-  if body.matches(&line_anchor).count()!=1{return Err("Exact authorization diagnostic anchor unavailable".into())}
-  let indent=anchor.chars().take_while(|c|*c==' ').collect::<String>();
-  body=body.replacen(&line_anchor,&format!("\n{indent}authorization_phase('{phase}')\n{anchor}"),1);
- }
- let helpers=r#"
-_AUTHORIZATION_PHASE='unentered'
-def authorization_phase(value):
-    global _AUTHORIZATION_PHASE
-    _AUTHORIZATION_PHASE=value
-
-def authorization_error_diagnostic(error):
-    phase=_AUTHORIZATION_PHASE if _AUTHORIZATION_PHASE in _AUTHORIZATION_PHASES else 'unentered'
-    reason=_AUTHORIZATION_REASON_BY_MESSAGE.get(str(error))
-    if reason is None:
-        reason={'AuthorizationStageBusy':'lock_busy','FileNotFoundError':'filesystem_missing','PermissionError':'filesystem_permission','JSONDecodeError':'malformed_json','KeyError':'missing_field','TypeError':'type_error'}.get(type(error).__name__)
-    if reason is None:reason='filesystem_error' if isinstance(error,OSError) else 'unclassified_refusal' if isinstance(error,ValueError) else 'unclassified_error'
-    return {'phase':phase,'reason':reason}
-"#;
- let messages:std::collections::BTreeMap<_,_>=AUTHORIZATION_REASONS.iter().copied().collect();
- let prefix=format!("_AUTHORIZATION_PHASES={}\n_AUTHORIZATION_REASON_BY_MESSAGE={}\n{}\n",serde_json::to_string(AUTHORIZATION_PHASES).map_err(|_|"Diagnostic phase encoding refused")?,serde_json::to_string(&messages).map_err(|_|"Diagnostic reason encoding refused")?,helpers);
- let mut observed=format!("{}{}{}{}",&script[..start],prefix,body,&script[end..]);
- let catch="        elif sys.argv[1:]==['--legacy-peer-key-proof']:";
- if observed.matches(catch).count()!=1{return Err("Exact authorization diagnostic catch unavailable".into())}
- observed=observed.replacen(catch,"            if sys.argv[1:]==['--stage-engineering-authorization']:result['error']['diagnostic']=authorization_error_diagnostic(error)\n        elif sys.argv[1:]==['--legacy-peer-key-proof']:",1);
- Ok(observed)
+/// The short Python command authenticates the compressed source before
+/// decompression. The original archive/request follows on the same stream.
+pub(super) struct BootstrapFrame {
+    pub(super) command: String,
+    pub(super) prefix: Vec<u8>,
 }
-pub(super) fn bootstrap_script(script:&str)->Result<String,String>{
- use std::io::Write;
- let corrected=unused_upgrade_proof_source(script)?;
- let observed=authorization_observer_source(&corrected)?;
- let script=observed.as_str();
- let source;
- let script=if script.contains("def guest_management_quiescence("){
-  source=format!("NATIVE_VALIDATOR_RELAY_PRESERVATION_SOURCE={}\n{}",serde_json::to_string(include_str!(concat!(env!("SYNERGY_NODE_ENGINE_ROOT"),"/validator_relay_preservation.py"))).map_err(|_|"Relay preservation source unavailable")?,script);
-  source.as_str()
- }else{script};
- if script.is_empty()||script.len()>2*1024*1024{return Err("Authenticated bootstrap source exceeds bound".into())}
- let mut encoder=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::default());
- encoder.write_all(script.as_bytes()).map_err(|_|"Cannot encode authenticated bootstrap")?;
- let compressed=encoder.finish().map_err(|_|"Cannot encode authenticated bootstrap")?;
+impl BootstrapFrame {
+    pub(super) async fn write_prefix(
+        &self,
+        input: &mut tokio::process::ChildStdin,
+    ) -> Result<(), &'static str> {
+        input.write_all(&self.prefix).await.map_err(|_| "Bootstrap source transfer interrupted")
+    }
+
+    fn remote(mut self, python: &str, tail: &str) -> Self {
+        self.command = format!("{python} {} {tail}", shell_quote_static(&self.command));
+        self
+    }
+}
+
+const BOOTSTRAP_FRAME: &str = include_str!("bootstrap_frame.py");
+
+fn compress_script(source: &str) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    if source.is_empty() || source.len() > 2 * 1024 * 1024 {
+        return Err("Authenticated bootstrap source exceeds bound".into());
+    }
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(source.as_bytes()).map_err(|_| "Cannot encode authenticated bootstrap")?;
+    encoder.finish().map_err(|_| "Cannot encode authenticated bootstrap".into())
+}
+
+fn observer_loader() -> Result<String,String> {
+    let messages:std::collections::BTreeMap<_,_> = AUTHORIZATION_REASONS.iter().copied().collect();
+    let phases=serde_json::to_string(AUTHORIZATION_PHASES).map_err(|_| "Cannot encode phase labels")?;
+    let reasons=serde_json::to_string(&messages).map_err(|_| "Cannot encode diagnostic labels")?;
+    Ok(format!("{BOOTSTRAP_FRAME}\n_PHASES={phases}\n_REASONS={reasons}\n"))
+}
+
+pub(super) fn bootstrap_frame(script: &str) -> Result<BootstrapFrame, String> {
+    let corrected = unused_upgrade_proof_source(script)?;
+    let relay = include_str!(concat!(env!("SYNERGY_NODE_ENGINE_ROOT"),"/validator_relay_preservation.py"));
+    let source = format!("NATIVE_VALIDATOR_RELAY_PRESERVATION_SOURCE={}\n{}",
+        serde_json::to_string(relay).map_err(|_| "Relay preservation source unavailable")?, corrected);
+    if script.is_empty() { return Err("Authenticated bootstrap source exceeds bound".into()) }
+    let prefix = compress_script(&source)?;
+    let command = format!(
+        "{}\n_run_bootstrap({}, '{:x}', {}, '{:x}')\n",
+        observer_loader()?, prefix.len(), Sha256::digest(&prefix),
+        source.len(), Sha256::digest(source.as_bytes()),
+    );
+    if shell_quote_static(&command).len() > BOOTSTRAP_ARGUMENT_BUDGET {
+        return Err("Authenticated bootstrap command exceeds remote argument budget".into());
+    }
+    Ok(BootstrapFrame { command, prefix })
+}
+
+// Small standalone utilities receive no source prefix.
+pub(super) fn bootstrap_script(script: &str) -> Result<String,String> {
+ let compressed=compress_script(script)?;
+
  let encoded=base64::engine::general_purpose::STANDARD.encode(compressed);
  let digest=format!("{:x}",Sha256::digest(script.as_bytes()));let length=script.len();
  let loader=format!("# NATIVE_AUTHENTICATED_MANIFEST_SHA256=encoded-source\nimport base64,hashlib,zlib\n_z=zlib.decompressobj()\n_b=_z.decompress(base64.b64decode('{encoded}',validate=True),{length}+1)\nif not (_z.eof and not _z.unused_data and not _z.unconsumed_tail and len(_b)=={length} and hashlib.sha256(_b).hexdigest()=='{digest}'): raise SystemExit('Authenticated bootstrap encoding refused')\nexec(compile(_b,'<authenticated-node-bootstrap>','exec'),globals())");
  if loader.len()>BOOTSTRAP_ARGUMENT_BUDGET{return Err("Encoded authenticated bootstrap exceeds remote argument budget".into())}Ok(loader)
 }
 fn shell_quote_static(value:&str)->String{format!("'{}'",value.replace('\'',"'\\''"))}
-pub(super) fn gateway_handoff_command()->Result<String,String>{Ok(format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} --legacy-canary-retirement-plan",shell_quote_static(&bootstrap_script(BOOTSTRAP)?)))}
+pub(super) fn gateway_handoff_command() -> Result<BootstrapFrame,String> {
+    Ok(bootstrap_frame(BOOTSTRAP)?.remote("/usr/bin/sudo -n /usr/bin/python3 -I -B -c", "--legacy-canary-retirement-plan"))
+}
 pub(super) fn chain1266_relocation_command(mode: &str) -> Result<String, String> {
     if !matches!(mode, "source-plan" | "destination-plan" | "export" | "receive" | "status"
         | "source-plan-records" | "destination-plan-records" | "export-records" | "receive-records" | "status-records"
@@ -449,18 +448,16 @@ pub(super) fn legacy_sentry_command(mode: &str, role: &str) -> Result<String, St
     Ok(format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} {mode} {role}",
         shell_quote_static(&bootstrap_script(SOURCE)?)))
 }
-pub(super) fn legacy_canary_quiesce_command(apply: bool) -> Result<String, String> {
+pub(super) fn legacy_canary_quiesce_command(apply: bool) -> Result<BootstrapFrame,String> {
     let action = if apply { "--legacy-canary-quiesce" } else { "--legacy-canary-quiesce-plan" };
-    Ok(format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} {action}",
-        shell_quote_static(&bootstrap_script(BOOTSTRAP)?)))
+    Ok(bootstrap_frame(BOOTSTRAP)?.remote("/usr/bin/sudo -n /usr/bin/python3 -I -B -c", action))
 }
-pub(super) fn legacy_canary_root_command(apply: bool) -> Result<String, String> {
+pub(super) fn legacy_canary_root_command(apply: bool) -> Result<BootstrapFrame,String> {
     let action = if apply { "--legacy-canary-root-retire" } else { "--legacy-canary-root-plan" };
-    Ok(format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} {action}",
-        shell_quote_static(&bootstrap_script(BOOTSTRAP)?)))
+    Ok(bootstrap_frame(BOOTSTRAP)?.remote("/usr/bin/sudo -n /usr/bin/python3 -I -B -c", action))
 }
-pub(super) fn legacy_peer_key_proof_command() -> Result<String,String> {
-    Ok(format!("/usr/bin/python3 -I -B -c {} --legacy-peer-key-proof", shell_quote_static(&bootstrap_script(BOOTSTRAP)?)))
+pub(super) fn legacy_peer_key_proof_command() -> Result<BootstrapFrame,String> {
+    Ok(bootstrap_frame(BOOTSTRAP)?.remote("/usr/bin/python3 -I -B -c", "--legacy-peer-key-proof"))
 }
 pub fn validate_operator(operator:&str)->Result<(),String>{
     if operator.is_empty()||operator.len()>32||!operator.as_bytes()[0].is_ascii_alphabetic()||!operator.bytes().all(|b|b.is_ascii_alphanumeric()||b"_-".contains(&b)){return Err("Enter the existing administrative SSH account name, without a host, password or command.".into());}Ok(())
@@ -502,12 +499,12 @@ async fn execute_transport(target:Target,operator:String,parameters:Value,prepar
      format!("NATIVE_AUTHENTICATED_SUPERSEDED_UPGRADE=True\nNATIVE_AUTHENTICATED_MANIFEST_SHA256=\"{}\"\n",prepared.manifest_sha256)
     }else{String::new()};
     let script=if update.is_some(){format!("{replacement_globals}NATIVE_AUTHENTICATED_UPDATE_CONTEXT=__import__('json').loads({})\n{}",serde_json::to_string(&script_context.to_string()).map_err(|_|"Cannot encode reviewed update")?,BOOTSTRAP)}else{format!("NATIVE_AUTHENTICATED_MANIFEST_SHA256=\"{}\"\n{}",prepared.manifest_sha256,BOOTSTRAP)};
- let script=bootstrap_script(&script)?;
+ let script=bootstrap_frame(&script)?;
     let arguments=if update.is_some(){format!(" {update_flag} {} {}",prepared.release,prepared.manifest_sha256)}else{String::new()};
     let mut command=if target.kind=="local"{
         if !cfg!(all(target_os="linux",target_arch="x86_64")){return Err("Local bootstrap requires Linux x86_64.".into());}
-        let mut c=tokio::process::Command::new("/usr/bin/sudo");c.args(["-n","/usr/bin/python3","-I","-B","-c",&script]);if update.is_some(){c.args([update_flag,&prepared.release,&prepared.manifest_sha256]);}c
-    }else{public_archive_ssh(node_controller::remote_command(&target,control_dir,&operator,&(format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {}",shell_quote_static(&script))+&arguments),known_hosts)?)?};
+        let mut c=tokio::process::Command::new("/usr/bin/sudo");c.args(["-n","/usr/bin/python3","-I","-B","-c",&script.command]);if update.is_some(){c.args([update_flag,&prepared.release,&prepared.manifest_sha256]);}c
+    }else{public_archive_ssh(node_controller::remote_command(&target,control_dir,&operator,&(format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {}",shell_quote_static(&script.command))+&arguments),known_hosts)?)?};
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     let mut child=command.spawn().map_err(|_|"Cannot start restricted bootstrap transport.")?;
     let mut input=child.stdin.take().ok_or("Bootstrap input unavailable.")?;
@@ -515,6 +512,7 @@ async fn execute_transport(target:Target,operator:String,parameters:Value,prepar
     let mut header=parameters;header["version"]=json!(1);header["operator_public_key"]=json!(prepared.public_key);
     let upload_deadline=if reconcile{std::time::Duration::from_secs(60)}else{prepared.upload_deadline};
     let transfer=async move {
+        script.write_prefix(&mut input).await?;
         if reconcile{drop(input);return Ok::<(),&str>(())}
         if update.is_none(){input.write_all(format!("{}\n",header).as_bytes()).await.map_err(|_|"Cannot send bootstrap header.")?;}
         if let Some(wire)=replacement_wire{input.write_all(&wire).await.map_err(|_|"Cannot send exact staged replacement proof")?;}
@@ -742,8 +740,8 @@ pub(super) async fn prove_upgrade_not_applied(target:&Target,operator:&str,contr
  target.validate()?;validate_operator(operator)?;authenticate_release(verifier_pin)?;
  if target.kind!="remote"{return Err("Upgrade non-application proof requires its pinned remote engineering target".into())}
  let script=format!("NATIVE_AUTHENTICATED_MANIFEST_SHA256={}\n{}",serde_json::to_string(verifier_pin).unwrap(),BOOTSTRAP);
- let script=bootstrap_script(&script)?;
- let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} --upgrade-not-applied-proof",shell_quote_static(&script));
+ let script=bootstrap_frame(&script)?;
+ let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} --upgrade-not-applied-proof",shell_quote_static(&script.command));
  let _guard=node_controller::SERIAL.lock().await;
  node_controller::close_connection_checked(target,control,"synergy-nodenetwork").await?;
  node_controller::close_connection_checked(target,control,operator).await?;
@@ -754,6 +752,7 @@ pub(super) async fn prove_upgrade_not_applied(target:&Target,operator:&str,contr
   let bytes=serde_json::to_vec(&wire).map_err(|_|"Cannot encode public upgrade proof".to_string())?;
   if bytes.len()>2*1024*1024{return Err("Upgrade proof input exceeds bound".into())}
   let mut input=child.stdin.take().ok_or_else(||"Upgrade proof input unavailable".to_string())?;
+  script.write_prefix(&mut input).await?;
   input.write_all(&bytes).await.map_err(|_|"Upgrade proof input interrupted".to_string())?;input.shutdown().await.map_err(|_|"Upgrade proof input interrupted".to_string())?;drop(input);
   let mut bytes=Vec::new();child.stdout.take().ok_or_else(||"Upgrade proof output unavailable".to_string())?.take(4097).read_to_end(&mut bytes).await.map_err(|_|"Upgrade proof output interrupted".to_string())?;
   if bytes.len()>4096||!child.wait().await.map_err(|_|"Upgrade proof exit unavailable".to_string())?.success(){return Err("Unchanged upgrade outcome not proven; preserve original uncertainty".into())}
@@ -819,12 +818,12 @@ pub(super) async fn inspect_update_commission_grant(target:&Target,operator:&str
  let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"Clock unavailable")?;
  let challenge=format!("{:x}",Sha256::digest(format!("{}:{}:{}",context,now.as_nanos(),std::process::id()).as_bytes()));
  let wire=json!({"context":context,"challenge":challenge});
- let script=bootstrap_script(&format!("NATIVE_AUTHENTICATED_AUTHORIZATION_INITIAL_SHA256={}\n{}",serde_json::to_string(initial).unwrap(),preservation_observer_source()?))?;
- let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} --inspect-update-commission-grant",shell_quote_static(&script));
+ let script=bootstrap_frame(&format!("NATIVE_AUTHENTICATED_AUTHORIZATION_INITIAL_SHA256={}\n{}",serde_json::to_string(initial).unwrap(),preservation_observer_source()?))?;
+ let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} --inspect-update-commission-grant",shell_quote_static(&script.command));
  let _guard=node_controller::SERIAL.lock().await;
  let mut cmd=if target.kind=="local"{
   if !cfg!(all(target_os="linux",target_arch="x86_64")){return Err("Local update grant inspection requires Linux x86_64".into())}
-  let mut cmd=tokio::process::Command::new("/usr/bin/sudo");cmd.args(["-n","/usr/bin/python3","-I","-B","-c",&script,"--inspect-update-commission-grant"]);cmd
+  let mut cmd=tokio::process::Command::new("/usr/bin/sudo");cmd.args(["-n","/usr/bin/python3","-I","-B","-c",&script.command,"--inspect-update-commission-grant"]);cmd
  }else{
   node_controller::close_connection_checked(target,control,"synergy-nodenetwork").await?;
   node_controller::close_connection_checked(target,control,operator).await?;
@@ -836,6 +835,7 @@ pub(super) async fn inspect_update_commission_grant(target:&Target,operator:&str
   let bytes=serde_json::to_vec(&wire).map_err(|_|"Cannot encode update grant inspection")?;
   if bytes.len()>65536{return Err("Update grant inspection exceeds bound".to_string())}
   let mut input=child.stdin.take().ok_or("Inspection input unavailable")?;
+  script.write_prefix(&mut input).await?;
   input.write_all(&bytes).await.map_err(|_|"Inspection input interrupted")?;input.shutdown().await.map_err(|_|"Inspection input interrupted")?;drop(input);
   let mut bytes=Vec::new();child.stdout.take().ok_or("Inspection output unavailable")?.take(4097).read_to_end(&mut bytes).await.map_err(|_|"Inspection output interrupted")?;
   if bytes.len()>4096||!child.wait().await.map_err(|_|"Inspection exit unavailable")?.success(){return Err("Update grant inspection refused; no update dispatched".into())}
@@ -892,8 +892,8 @@ pub(super) async fn prove_continuation_not_applied(target:&Target,operator:&str,
  target.validate()?;validate_operator(operator)?;
  let initial=wire["context"]["initial_sha256"].as_str().ok_or("Initial scope unavailable")?;
  let script=format!("NATIVE_AUTHENTICATED_AUTHORIZATION_INITIAL_SHA256={}\n{}",serde_json::to_string(initial).unwrap(),BOOTSTRAP);
- let script=bootstrap_script(&script)?;
- let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} --continuation-not-applied-proof",shell_quote_static(&script));
+ let script=bootstrap_frame(&script)?;
+ let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} --continuation-not-applied-proof",shell_quote_static(&script.command));
  let _guard=node_controller::SERIAL.lock().await;
  node_controller::close_connection_checked(target,control,"synergy-nodenetwork").await?;
  node_controller::close_connection_checked(target,control,operator).await?;
@@ -902,7 +902,7 @@ pub(super) async fn prove_continuation_not_applied(target:&Target,operator:&str,
  let mut child=cmd.spawn().map_err(|_|"Cannot start pinned continuation proof")?;
  let result=async{
   let bytes=serde_json::to_vec(wire).map_err(|_|"Cannot encode continuation proof")?;if bytes.len()>131072{return Err("Continuation proof exceeds bound")}
-  let mut input=child.stdin.take().ok_or("Proof input unavailable")?;input.write_all(&bytes).await.map_err(|_|"Proof input interrupted")?;input.shutdown().await.map_err(|_|"Proof input interrupted")?;drop(input);
+  let mut input=child.stdin.take().ok_or("Proof input unavailable")?;script.write_prefix(&mut input).await?;input.write_all(&bytes).await.map_err(|_|"Proof input interrupted")?;input.shutdown().await.map_err(|_|"Proof input interrupted")?;drop(input);
   let mut bytes=Vec::new();child.stdout.take().ok_or("Proof output unavailable")?.take(4097).read_to_end(&mut bytes).await.map_err(|_|"Proof output interrupted")?;
   if bytes.len()>4096||!child.wait().await.map_err(|_|"Proof exit unavailable")?.success(){return Err("Continuation nonapplication not proven; preserve pending intent")}
   let pending:Value=serde_json::from_str(wire["pending_json"].as_str().ok_or("Pending document unavailable")?).map_err(|_|"Pending document malformed")?;
@@ -917,15 +917,15 @@ pub(super) async fn prove_continuation_not_applied(target:&Target,operator:&str,
 pub(super) async fn prove_treasury_not_applied(target:&Target,operator:&str,control:&Path,known_hosts:Option<&Path>,wire:&Value)->Result<Value,String>{
  target.validate()?;validate_operator(operator)?;
  let initial=wire["context"]["initial_sha256"].as_str().ok_or("Original initial approval absent")?;
- let script=bootstrap_script(&format!("NATIVE_AUTHENTICATED_AUTHORIZATION_INITIAL_SHA256={}\n{}",serde_json::to_string(initial).unwrap(),BOOTSTRAP))?;
- let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} --treasury-send-not-applied-proof",shell_quote_static(&script));
+ let script=bootstrap_frame(&format!("NATIVE_AUTHENTICATED_AUTHORIZATION_INITIAL_SHA256={}\n{}",serde_json::to_string(initial).unwrap(),BOOTSTRAP))?;
+ let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} --treasury-send-not-applied-proof",shell_quote_static(&script.command));
  let _serial=node_controller::SERIAL.lock().await;
  node_controller::close_connection_checked(target,control,"synergy-nodenetwork").await?;node_controller::close_connection_checked(target,control,operator).await?;
  let mut cmd=node_controller::remote_command(target,control,operator,&command,known_hosts)?;
  cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);let mut child=cmd.spawn().map_err(|_|"Cannot start pinned read-only proof")?;
  let result=async{
   let remote=json!({"context":wire["context"],"challenge":wire["challenge"]});let bytes=serde_json::to_vec(&remote).map_err(|_|"Cannot encode commission proof")?;if bytes.len()>65536{return Err("Commission proof input exceeds bound")}
-  let mut input=child.stdin.take().ok_or("Commission proof input unavailable")?;input.write_all(&bytes).await.map_err(|_|"Commission proof input interrupted")?;input.shutdown().await.map_err(|_|"Commission proof input interrupted")?;drop(input);
+  let mut input=child.stdin.take().ok_or("Commission proof input unavailable")?;script.write_prefix(&mut input).await?;input.write_all(&bytes).await.map_err(|_|"Commission proof input interrupted")?;input.shutdown().await.map_err(|_|"Commission proof input interrupted")?;drop(input);
   let mut bytes=Vec::new();child.stdout.take().ok_or("Commission proof output unavailable")?.take(4097).read_to_end(&mut bytes).await.map_err(|_|"Commission proof output interrupted")?;
   if bytes.len()>4096||!child.wait().await.map_err(|_|"Commission proof exit unavailable")?.success(){return Err("Treasury phase unavailable; original request remains fenced")}
   let reply:Value=serde_json::from_slice(&bytes).map_err(|_|"Invalid commission proof; original request remains fenced")?;
@@ -942,15 +942,15 @@ fn decode_treasury_not_applied(reply:&Value,wire:&Value)->Result<Value,&'static 
 pub(super) async fn inspect_treasury_phase(target:&Target,operator:&str,control:&Path,known_hosts:Option<&Path>,wire:&Value)->Result<Value,String>{
  target.validate()?;validate_operator(operator)?;
  let initial=wire["context"]["initial_sha256"].as_str().ok_or("Original initial approval absent")?;
- let script=bootstrap_script(&format!("NATIVE_AUTHENTICATED_AUTHORIZATION_INITIAL_SHA256={}\n{}",serde_json::to_string(initial).unwrap(),BOOTSTRAP))?;
- let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} --treasury-send-phase-proof",shell_quote_static(&script));
+ let script=bootstrap_frame(&format!("NATIVE_AUTHENTICATED_AUTHORIZATION_INITIAL_SHA256={}\n{}",serde_json::to_string(initial).unwrap(),BOOTSTRAP))?;
+ let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} --treasury-send-phase-proof",shell_quote_static(&script.command));
  let _serial=node_controller::SERIAL.lock().await;
  node_controller::close_connection_checked(target,control,"synergy-nodenetwork").await?;node_controller::close_connection_checked(target,control,operator).await?;
  let mut cmd=node_controller::remote_command(target,control,operator,&command,known_hosts)?;
  cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);let mut child=cmd.spawn().map_err(|_|"Cannot start pinned read-only proof")?;
  let result=async{
   let remote=json!({"context":wire["context"],"challenge":wire["challenge"]});let bytes=serde_json::to_vec(&remote).map_err(|_|"Cannot encode commission proof")?;if bytes.len()>65536{return Err("Commission proof input exceeds bound")}
-  let mut input=child.stdin.take().ok_or("Commission proof input unavailable")?;input.write_all(&bytes).await.map_err(|_|"Commission proof input interrupted")?;input.shutdown().await.map_err(|_|"Commission proof input interrupted")?;drop(input);
+  let mut input=child.stdin.take().ok_or("Commission proof input unavailable")?;script.write_prefix(&mut input).await?;input.write_all(&bytes).await.map_err(|_|"Commission proof input interrupted")?;input.shutdown().await.map_err(|_|"Commission proof input interrupted")?;drop(input);
   let mut bytes=Vec::new();child.stdout.take().ok_or("Commission proof output unavailable")?.take(4097).read_to_end(&mut bytes).await.map_err(|_|"Commission proof output interrupted")?;
   if bytes.len()>4096||!child.wait().await.map_err(|_|"Commission proof exit unavailable")?.success(){return Err("Treasury phase unavailable; original request remains fenced")}
   let reply:Value=serde_json::from_slice(&bytes).map_err(|_|"Invalid commission proof; original request remains fenced")?;
@@ -979,15 +979,15 @@ fn decode_treasury_phase(reply:&Value,wire:&Value)->Result<Value,&'static str>{
 pub(super) async fn prove_commission_not_applied(target:&Target,operator:&str,control:&Path,known_hosts:Option<&Path>,wire:&Value)->Result<Value,String>{
  target.validate()?;validate_operator(operator)?;
  let initial=wire["context"]["initial_sha256"].as_str().ok_or("Original initial approval absent")?;
- let script=bootstrap_script(&format!("NATIVE_AUTHENTICATED_AUTHORIZATION_INITIAL_SHA256={}\n{}",serde_json::to_string(initial).unwrap(),BOOTSTRAP))?;
- let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} --commission-outcome-proof",shell_quote_static(&script));
+ let script=bootstrap_frame(&format!("NATIVE_AUTHENTICATED_AUTHORIZATION_INITIAL_SHA256={}\n{}",serde_json::to_string(initial).unwrap(),BOOTSTRAP))?;
+ let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} --commission-outcome-proof",shell_quote_static(&script.command));
  let _serial=node_controller::SERIAL.lock().await;
  node_controller::close_connection_checked(target,control,"synergy-nodenetwork").await?;node_controller::close_connection_checked(target,control,operator).await?;
  let mut cmd=node_controller::remote_command(target,control,operator,&command,known_hosts)?;
  cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);let mut child=cmd.spawn().map_err(|_|"Cannot start pinned read-only proof")?;
  let result=async{
   let remote=json!({"context":wire["context"],"challenge":wire["challenge"]});let bytes=serde_json::to_vec(&remote).map_err(|_|"Cannot encode commission proof")?;if bytes.len()>65536{return Err("Commission proof input exceeds bound")}
-  let mut input=child.stdin.take().ok_or("Commission proof input unavailable")?;input.write_all(&bytes).await.map_err(|_|"Commission proof input interrupted")?;input.shutdown().await.map_err(|_|"Commission proof input interrupted")?;drop(input);
+  let mut input=child.stdin.take().ok_or("Commission proof input unavailable")?;script.write_prefix(&mut input).await?;input.write_all(&bytes).await.map_err(|_|"Commission proof input interrupted")?;input.shutdown().await.map_err(|_|"Commission proof input interrupted")?;drop(input);
   let mut bytes=Vec::new();child.stdout.take().ok_or("Commission proof output unavailable")?.take(4097).read_to_end(&mut bytes).await.map_err(|_|"Commission proof output interrupted")?;
   if bytes.len()>4096||!child.wait().await.map_err(|_|"Commission proof exit unavailable")?.success(){return Err("Commission nonapplication not proven; original request remains fenced")}
   let reply:Value=serde_json::from_slice(&bytes).map_err(|_|"Invalid commission proof; original request remains fenced")?;
@@ -1015,9 +1015,9 @@ async fn prove_artifact_not_applied(target:&Target,operator:&str,control:&Path,k
  target.validate()?;validate_operator(operator)?;
  let initial=wire["context"]["initial_sha256"].as_str().ok_or("Initial scope unavailable")?;
  let script=format!("NATIVE_AUTHENTICATED_AUTHORIZATION_INITIAL_SHA256={}\n{}",serde_json::to_string(initial).unwrap(),BOOTSTRAP);
- let script=bootstrap_script(&script)?;
+ let script=bootstrap_frame(&script)?;
  let flag=if readiness{"--prove-readiness-not-applied"}else{"--prove-transport-not-applied"};
- let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} {flag}",shell_quote_static(&script));
+ let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} {flag}",shell_quote_static(&script.command));
  let _guard=node_controller::SERIAL.lock().await;
  node_controller::close_connection_checked(target,control,"synergy-nodenetwork").await?;
  node_controller::close_connection_checked(target,control,operator).await?;
@@ -1027,7 +1027,7 @@ async fn prove_artifact_not_applied(target:&Target,operator:&str,control:&Path,k
  let result=async{
   let mut remote=wire.clone();remote.as_object_mut().ok_or("Malformed transport proof")?.remove("intent");
   let bytes=serde_json::to_vec(&remote).map_err(|_|"Cannot encode continuation proof")?;if bytes.len()>131072{return Err("Continuation proof exceeds bound")}
-  let mut input=child.stdin.take().ok_or("Proof input unavailable")?;input.write_all(&bytes).await.map_err(|_|"Proof input interrupted")?;input.shutdown().await.map_err(|_|"Proof input interrupted")?;drop(input);
+  let mut input=child.stdin.take().ok_or("Proof input unavailable")?;script.write_prefix(&mut input).await?;input.write_all(&bytes).await.map_err(|_|"Proof input interrupted")?;input.shutdown().await.map_err(|_|"Proof input interrupted")?;drop(input);
   let mut bytes=Vec::new();child.stdout.take().ok_or("Proof output unavailable")?.take(4097).read_to_end(&mut bytes).await.map_err(|_|"Proof output interrupted")?;
   if bytes.len()>4096||!child.wait().await.map_err(|_|"Proof exit unavailable")?.success(){return Err("Continuation nonapplication not proven; preserve pending intent")}
   let expected=json!({"schema":if readiness{"nodenetwork-readiness-not-applied-v1"}else{"nodenetwork-transport-not-applied-v1"},"challenge":wire["challenge"],"pending_sha256":wire["context"]["pending_sha256"],"dispatch_sha256":wire["context"]["dispatch_sha256"],"parent_sha256":wire["context"]["authorization"]["sha256"],"not_applied":true,"mutation_performed":false});
@@ -1039,41 +1039,77 @@ async fn prove_artifact_not_applied(target:&Target,operator:&str,control:&Path,k
 }
 
 #[cfg(test)] mod tests {
-    #[test]fn authorization_diagnostics_preserve_all_checks_and_never_emit_raw_errors(){
-      use std::io::Write;
-      let observed=super::authorization_observer_source(super::BOOTSTRAP).unwrap();
-      let script=r#"import ast,json,sys
-original,observed=json.load(sys.stdin)
-a,b=ast.parse(original),ast.parse(observed)
-helpers={'authorization_phase','authorization_error_diagnostic'}
-globals_={'_AUTHORIZATION_PHASES','_AUTHORIZATION_REASON_BY_MESSAGE','_AUTHORIZATION_PHASE'}
-class Strip(ast.NodeTransformer):
- def visit_FunctionDef(self,n):
-  if n.name in helpers:return None
-  return self.generic_visit(n)
- def visit_Assign(self,n):
-  if len(n.targets)==1 and isinstance(n.targets[0],ast.Name) and n.targets[0].id in globals_:return None
-  return self.generic_visit(n)
- def visit_Expr(self,n):
-  if isinstance(n.value,ast.Call) and isinstance(n.value.func,ast.Name) and n.value.func.id=='authorization_phase':return None
-  return self.generic_visit(n)
- def visit_If(self,n):
-  if len(n.body)==1 and isinstance(n.body[0],ast.Assign) and isinstance(n.body[0].value,ast.Call) and isinstance(n.body[0].value.func,ast.Name) and n.body[0].value.func.id=='authorization_error_diagnostic':return None
-  return self.generic_visit(n)
-assert ast.dump(a,include_attributes=False)==ast.dump(Strip().visit(b),include_attributes=False)
-raw=ast.parse(observed);selected=[n for n in raw.body if isinstance(n,ast.FunctionDef) and n.name in helpers or isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in globals_ for t in n.targets)]
-ns={};exec(compile(ast.Module(body=selected,type_ignores=[]),'<diagnostic-only>','exec'),ns)
-for phase in ns['_AUTHORIZATION_PHASES']:
- ns['authorization_phase'](phase)
- for error,reason in [(ValueError('application process remains; mutation refused'),'owned_process_present'),(ValueError('secret /private/path credential=hidden'),'unclassified_refusal'),(FileNotFoundError('/private/hidden'),'filesystem_missing'),(PermissionError('hidden'),'filesystem_permission'),(KeyError('private'),'missing_field'),(TypeError('private'),'type_error')]:
-  value=ns['authorization_error_diagnostic'](error);assert value=={'phase':phase,'reason':reason};assert 'hidden' not in json.dumps(value) and '/private' not in json.dumps(value)
-ns['authorization_phase']('secret');assert ns['authorization_error_diagnostic'](RuntimeError('hidden'))=={'phase':'unentered','reason':'unclassified_error'}
+    #[test]
+    fn authorization_diagnostics_preserve_all_checks_and_never_emit_raw_errors() {
+        use std::io::Write;
+        let test = r#"
+import json
+original = sys.stdin.buffer.read()
+for source in (original, b'\n\n' + original.replace(b'=authorization_tree_digest(',b' = authorization_tree_digest(')):
+    before = ast.parse(source)
+    observed = _observe_authorization(source)
+    compile(observed, '<reviewed-bootstrap>', 'exec')
+    hooks = [n.args[0].value for n in ast.walk(observed) if isinstance(n,ast.Call)
+             and isinstance(n.func,ast.Name) and n.func.id == '_observe_phase']
+    assert sorted(hooks) == sorted(set(_PHASES) - {'unentered'})
+    class Strip(ast.NodeTransformer):
+        def visit_Expr(self,node):
+            if isinstance(node.value,ast.Call) and isinstance(node.value.func,ast.Name) and node.value.func.id=='_observe_phase':
+                return None
+            return self.generic_visit(node)
+        def visit_If(self,node):
+            if (len(node.body)==1 and isinstance(node.body[0],ast.Assign)
+                    and isinstance(node.body[0].value,ast.Call)
+                    and isinstance(node.body[0].value.func,ast.Name)
+                    and node.body[0].value.func.id=='_authorization_diagnostic'):
+                return None
+            return self.generic_visit(node)
+    assert ast.dump(before,include_attributes=False)==ast.dump(Strip().visit(observed),include_attributes=False)
+for invalid in (b'def stage_engineering_authorization(): pass', original+original):
+    try:
+        _observe_authorization(invalid)
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("ambiguous observer accepted")
+for phase in _PHASES:
+    _observe_phase(phase)
+    for error,reason in [(ValueError('application process remains; mutation refused'),'owned_process_present'),
+                         (ValueError('secret /private/path credential=hidden'),'unclassified_refusal'),
+                         (FileNotFoundError('/private/hidden'),'filesystem_missing'),
+                         (PermissionError('hidden'),'filesystem_permission'),
+                         (KeyError('private'),'missing_field'),(TypeError('private'),'type_error')]:
+        value = _authorization_diagnostic(error)
+        assert value == {'phase':phase,'reason':reason}
+        assert 'hidden' not in json.dumps(value) and '/private' not in json.dumps(value)
+_observe_phase('secret')
+assert _authorization_diagnostic(RuntimeError('hidden')) == {'phase':'unentered','reason':'unclassified_error'}
+# Execute the current authenticated main's actual refusal and diagnostic branch.
+# Only the first authority check can run. The fixture has no installer privileges.
+scope = dict(globals(),__name__='fixture')
+exec(compile(_observe_authorization(original),'<authenticated-bootstrap>','exec'),scope)
+class Unprivileged:
+    @staticmethod
+    def geteuid(): return 1000
+scope['os'] = Unprivileged()
+sys.argv = ['-c','--stage-engineering-authorization']
+scope['main']()
 "#;
-      let mut child=std::process::Command::new("python3").args(["-I","-B","-c",script]).stdin(std::process::Stdio::piped()).spawn().unwrap();child.stdin.take().unwrap().write_all(serde_json::to_string(&(super::BOOTSTRAP,observed)).unwrap().as_bytes()).unwrap();assert!(child.wait().unwrap().success());
-      assert!(super::authorization_observer_source("def stage_engineering_authorization(): pass").is_err());
-      assert!(super::authorization_diagnostic(&serde_json::json!({"phase":"quiescence","reason":"owned_process_present"})).is_some());
-      for value in [serde_json::json!({"phase":"secret","reason":"owned_process_present"}),serde_json::json!({"phase":"quiescence","reason":"secret"}),serde_json::json!({"phase":"quiescence","reason":"owned_process_present","raw":"secret"})]{assert!(super::authorization_diagnostic(&value).is_none());}
+        let script = format!("{}\n{test}", super::observer_loader().unwrap());
+        let mut child=std::process::Command::new("python3").args(["-I","-B","-c",&script])
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(super::BOOTSTRAP.as_bytes()).unwrap();
+        let output=child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let reply:serde_json::Value=serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["ok"],false);
+        assert_eq!(reply["error"]["code"],"engineering_authorization_refused");
+        assert_eq!(reply["error"]["diagnostic"]["phase"],"entry");
+        assert!(super::authorization_diagnostic(&reply["error"]["diagnostic"]).is_some());
+        assert!(super::authorization_diagnostic(&serde_json::json!({"phase":"quiescence","reason":"owned_process_present"})).is_some());
+        for value in [serde_json::json!({"phase":"secret","reason":"owned_process_present"}),serde_json::json!({"phase":"quiescence","reason":"secret"}),serde_json::json!({"phase":"quiescence","reason":"owned_process_present","raw":"secret"})]{assert!(super::authorization_diagnostic(&value).is_none());}
     }
+
     #[test]fn completed_preservation_observation_is_closed_and_matches_native_record(){
       use std::io::Write;
       let values=serde_json::json!({"source":include_str!("upgrade_observation.py"),"helper":include_str!(concat!(env!("SYNERGY_NODE_ENGINE_ROOT"),"/validator_relay_preservation.py")),"relay":super::node_controller::preserved_upgrade_record(true),"guard":super::node_controller::preserved_upgrade_record(false)});
@@ -1174,12 +1210,37 @@ assert original.split('\n\ndef gateway_metadata_binding(')[1]==observed.split('\
     #[test]fn compressed_bootstrap_roundtrip_preserves_exact_source_globals_stdin_and_fail_closed(){
      use std::io::Write;
      let source=format!("__name__='fixture'\nNATIVE_TEST_PIN='{}'\n{}\nimport sys\nassert NATIVE_TEST_PIN=='{}'\nassert sys.argv[1:] == ['fixed-flag']\nassert sys.stdin.buffer.read()==b'exact stdin'\nprint('verified-source-{}')\n", "a".repeat(64),super::BOOTSTRAP,"a".repeat(64),super::script_pin());
-     let encoded=super::bootstrap_script(&source).unwrap();assert!(encoded.len()<=super::BOOTSTRAP_ARGUMENT_BUDGET);assert!(encoded.contains("NATIVE_AUTHENTICATED_MANIFEST_SHA256="));
-     let run=|loader:&str|{let mut child=std::process::Command::new("python3").args(["-I","-B","-c",loader,"fixed-flag"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();child.stdin.take().unwrap().write_all(b"exact stdin").unwrap();child.wait_with_output().unwrap()};
-     let output=run(&encoded);assert!(output.status.success());assert_eq!(String::from_utf8(output.stdout).unwrap().trim(),format!("verified-source-{}",super::script_pin()));
-     let pin=encoded.split("hexdigest()=='").nth(1).unwrap()[..64].to_string();
-     for changed in [encoded.replace(&pin,&"0".repeat(64)),encoded.replacen("base64.b64decode('","base64.b64decode('A",1),format!("import builtins\n_original_import=__import__\ndef reject(name,*a,**k):\n if name=='zlib': raise ImportError('unavailable')\n return _original_import(name,*a,**k)\nbuiltins.__import__=reject\n{encoded}")]{let output=run(&changed);assert!(!output.status.success());assert!(output.stdout.is_empty());}
-     assert!(super::bootstrap_script("").is_err());assert!(super::bootstrap_script(&"x".repeat(2*1024*1024+1)).is_err());
+     let encoded=super::bootstrap_frame(&source).unwrap();
+     assert!(encoded.command.len() <= super::BOOTSTRAP_ARGUMENT_BUDGET);
+     assert!(encoded.prefix.len() > super::BOOTSTRAP_ARGUMENT_BUDGET);
+     let run=|loader:&str,frame:&[u8]|{
+      let mut child=std::process::Command::new("python3").args(["-I","-B","-c",loader,"fixed-flag"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+      let mut input=child.stdin.take().unwrap();
+      if let Err(error)=input.write_all(frame).and_then(|_|input.write_all(b"exact stdin")){
+       assert_eq!(error.kind(),std::io::ErrorKind::BrokenPipe);
+      }
+      drop(input); child.wait_with_output().unwrap()
+     };
+     let output=run(&encoded.command,&encoded.prefix);
+     assert!(output.status.success());
+     assert_eq!(String::from_utf8(output.stdout).unwrap().trim(),format!("verified-source-{}",super::script_pin()));
+     let mut damaged=encoded.prefix.clone();
+     damaged[0]^=1;
+     let pin=encoded.command.rsplit('\'').nth(1).unwrap();
+     assert_eq!(pin.len(),64);
+     let wrong_pin=encoded.command.replace(pin,&"0".repeat(64));
+     let without_zlib=format!("import builtins\n_original_import=__import__\ndef reject(name,*a,**k):\n if name=='zlib': raise ImportError('unavailable')\n return _original_import(name,*a,**k)\nbuiltins.__import__=reject\n{}",encoded.command);
+     for (command,bytes) in [
+      (&wrong_pin,encoded.prefix.as_slice()),(&encoded.command,damaged.as_slice()),
+      (&encoded.command,&encoded.prefix[..encoded.prefix.len()/2]),(&without_zlib,encoded.prefix.as_slice())
+     ]{
+      let output=run(command,bytes);assert!(!output.status.success());assert!(output.stdout.is_empty());
+     }
+     assert!(super::bootstrap_frame("").is_err());
+     assert!(super::bootstrap_frame(&"x".repeat(2*1024*1024+1)).is_err());
+     assert!(super::bootstrap_script("").is_err());
+     assert!(super::bootstrap_script(&"x".repeat(2*1024*1024+1)).is_err());
+
     }
     #[test]fn clean_bootstrap_proof_rejects_partial_state_and_active_bootstrap(){
      let fixture=r#"
@@ -1454,14 +1515,17 @@ pub(super) async fn execute_bare_rollback(target:Target,operator:&str,release:&s
      bare_authorization_globals(&sha)
     }else{String::new()};
     let script=format!("NATIVE_AUTHENTICATED_MANIFEST_SHA256=\"{pin}\"\n{authorization_globals}{BOOTSTRAP}");
- let script=bootstrap_script(&script)?;
+ let script=bootstrap_frame(&script)?;
     let flag=if review.is_some(){"--bare-rollback-apply"}else{"--bare-rollback-preflight"};
-    let remote=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} {} {} {}{}",shell_quote_static(&script),flag,release,pin,review.map(|s|format!(" {s}")).unwrap_or_default());
+    let remote=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} {} {} {}{}",shell_quote_static(&script.command),flag,release,pin,review.map(|s|format!(" {s}")).unwrap_or_default());
     let mut command=node_controller::remote_command(&target,control,operator,&remote,None)?;
-    command.stdin(if authorization.is_some(){Stdio::piped()}else{Stdio::null()}).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     let result=async{
         let mut child=command.spawn().map_err(|_|"Cannot open approved rollback admin transport")?;
-        if let Some(raw)=authorization{let mut input=child.stdin.take().ok_or("Original authorization input unavailable")?;input.write_all(raw.as_bytes()).await.map_err(|_|"Original authorization transport interrupted")?;drop(input);}
+        let mut input=child.stdin.take().ok_or("Original authorization input unavailable")?;
+        script.write_prefix(&mut input).await?;
+        if let Some(raw)=authorization{input.write_all(raw.as_bytes()).await.map_err(|_|"Original authorization transport interrupted")?;}
+        drop(input);
         let output=child.stdout.take().ok_or("Rollback output unavailable")?;
         let mut bytes=Vec::new();output.take(65537).read_to_end(&mut bytes).await.map_err(|_|"Cannot read rollback response")?;
         if bytes.len()>65536{return Err("Rollback response exceeds bound".into())}
@@ -1637,7 +1701,7 @@ pub(super) async fn execute_bare_rollback(target:Target,operator:&str,release:&s
   let authorization=format!("NATIVE_AUTHENTICATED_AUTHORIZATION_SHA256=\"{pin}\"\nNATIVE_AUTHENTICATED_AUTHORIZATION_INITIAL_SHA256=\"{pin}\"\nNATIVE_AUTHENTICATED_AUTHORIZATION_PARENT_SHA256=\"{pin}\"\nNATIVE_AUTHENTICATED_AUTHORIZATION_FORMATION_SHA256=\"{pin}\"\n");
   let proof=format!("NATIVE_AUTHENTICATED_AUTHORIZATION_INITIAL_SHA256=\"{pin}\"\n");
   for (name,global,tail) in [("update",globals,format!("--stage-engineering-update {release} {pin} --reconcile")),("authorization",authorization,"--stage-engineering-authorization".into()),("proof",proof,"--continuation-not-applied-proof".into())]{
-   let script=bootstrap_script(&format!("{global}{BOOTSTRAP}")).unwrap();let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} {tail}",shell_quote_static(&script));
+   let script=bootstrap_frame(&format!("{global}{BOOTSTRAP}")).unwrap();assert!(script.prefix.len()>BOOTSTRAP_ARGUMENT_BUDGET);let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {} {tail}",shell_quote_static(&script.command));
    // Linux MAX_ARG_STRLEN includes its terminating NUL; ProxyCommand remains
    // a separate bounded argv item, never wraps or re-quotes this remote command.
    assert!(command.len()<96*1024,"{name} remote argument is {} bytes",command.len()+1);
@@ -1690,8 +1754,8 @@ fn ssh_repair_reply(reply:&Value,context:&Value)->Result<Value,String>{
 }
 async fn ssh_repair_exchange(target:&Target,control:&Path,pin:&Path,context:&Value,review:Option<&str>)->Result<Value,String>{
  let digest=format!("{:x}",Sha256::digest(context.to_string().as_bytes()));
- let script=bootstrap_script(&format!("NATIVE_AUTHENTICATED_MANIFEST_SHA256=\"{}\"\nNATIVE_AUTHENTICATED_SSH_REPAIR_CONTEXT_SHA256=\"{digest}\"\n{BOOTSTRAP}",context["manifest_sha256"].as_str().ok_or("Repair master pin missing")?))?;
- let remote=format!("/usr/bin/python3 -I -B -c {} --repair-controller-ssh",shell_quote_static(&script));
+ let script=bootstrap_frame(&format!("NATIVE_AUTHENTICATED_MANIFEST_SHA256=\"{}\"\nNATIVE_AUTHENTICATED_SSH_REPAIR_CONTEXT_SHA256=\"{digest}\"\n{BOOTSTRAP}",context["manifest_sha256"].as_str().ok_or("Repair master pin missing")?))?;
+ let remote=format!("/usr/bin/python3 -I -B -c {} --repair-controller-ssh",shell_quote_static(&script.command));
  let _serial=node_controller::SERIAL.lock().await;
  node_controller::close_connection_checked(target,control,"synergy-nodenetwork").await?;
  node_controller::close_connection_checked(target,control,"root").await?;
@@ -1701,6 +1765,7 @@ async fn ssh_repair_exchange(target:&Target,control:&Path,pin:&Path,context:&Val
   let mut child=command.spawn().map_err(|_|"Cannot open pinned SSH repair transport")?;
   let bytes=serde_json::to_vec(&json!({"context":context,"review_sha256":review})).map_err(|_|"Cannot encode repair review")?;
   let mut input=child.stdin.take().ok_or("Repair input unavailable")?;
+  script.write_prefix(&mut input).await?;
   input.write_all(&bytes).await.map_err(|_|"Repair transport interrupted")?;drop(input);
   let mut output=Vec::new();child.stdout.take().ok_or("Repair output unavailable")?.take(16385).read_to_end(&mut output).await.map_err(|_|"Cannot read repair outcome")?;
   if output.len()>16384||!child.wait().await.map_err(|_|"Repair process outcome uncertain")?.success(){return Err("Repair transport failed; preserve original outcome".into())}
@@ -1784,8 +1849,8 @@ pub(super) async fn observe_upgrade(target:&Target,operator:&str,control:&Path,k
  let expected=wire["request"]["parameters"]["manifest_sha256"].as_str().ok_or("Upgrade manifest unavailable")?;authenticate_release(expected)?;
  if target.kind!="remote"{return Err("Select the original pinned remote upgrade target".into())}
  let source=format!("CANONICAL_LIFECYCLE_SOURCE={}\n{}",serde_json::to_string(include_str!(concat!(env!("SYNERGY_NODE_ENGINE_ROOT"),"/lifecycle.py"))).map_err(|_|"Cannot encode canonical upgrade lifecycle")?,include_str!("upgrade_observation.py"));
- let script=bootstrap_script(&source)?;
- let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {}",shell_quote_static(&script));
+ let script=bootstrap_frame(&source)?;
+ let command=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {}",shell_quote_static(&script.command));
  let _serial=node_controller::SERIAL.lock().await;
  node_controller::close_connection_checked(target,control,"synergy-nodenetwork").await?;
  node_controller::close_connection_checked(target,control,operator).await?;
@@ -1794,6 +1859,7 @@ pub(super) async fn observe_upgrade(target:&Target,operator:&str,control:&Path,k
  let mut child=cmd.spawn().map_err(|_|"Cannot start native read-only upgrade observation")?;
  let result=async{
   let mut input=child.stdin.take().ok_or("Upgrade observation input unavailable")?;
+  script.write_prefix(&mut input).await?;
   input.write_all(&serde_json::to_vec(&wire).map_err(|_|"Invalid upgrade observation scope")?).await.map_err(|_|"Upgrade observation input interrupted")?;input.shutdown().await.map_err(|_|"Upgrade observation input interrupted")?;drop(input);
   let mut bytes=Vec::new();child.stdout.take().ok_or("Upgrade observation output unavailable")?.take(8193).read_to_end(&mut bytes).await.map_err(|_|"Upgrade observation interrupted")?;
   let status=child.wait().await.map_err(|_|"Upgrade observation exit unavailable")?;

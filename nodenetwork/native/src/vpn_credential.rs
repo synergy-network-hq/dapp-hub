@@ -135,7 +135,8 @@ async fn coordinator_read(raw: &[u8], provider: &str, runtime_pin: Option<&str>,
             if locator.host != "68.183.139.56" || locator.port != 22 {
                 return Err("Exact legacy coordinator SSH endpoint required".into());
             }
-            (crate::node_bootstrap::legacy_peer_key_proof_command()?, Some(request))
+            let frame = crate::node_bootstrap::legacy_peer_key_proof_command()?;
+            (frame.command, Some((frame.prefix, request)))
         }
     };
     let identity = Path::new(&locator.identity_file);
@@ -164,8 +165,9 @@ async fn coordinator_read(raw: &[u8], provider: &str, runtime_pin: Option<&str>,
         .stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     let mut child = process.spawn().map_err(|_| "Approved coordinator connection is unavailable")?;
     let result=tokio::time::timeout(Duration::from_secs(30), async {
-        if let Some(request) = input {
+        if let Some((prefix, request)) = input {
             let mut stream = child.stdin.take().ok_or("Coordinator proof request stream unavailable")?;
+            stream.write_all(&prefix).await.map_err(|_| "Coordinator proof source interrupted")?;
             stream.write_all(request).await.map_err(|_| "Coordinator proof request interrupted")?;
             stream.shutdown().await.map_err(|_| "Coordinator proof request interrupted")?;
         }
