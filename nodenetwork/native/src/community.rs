@@ -315,6 +315,25 @@ impl Session {
         Ok(result)
     }
 
+    // The role writer is held by the calling Start path. Check the same
+    // authenticated state on both sides of native approval; a previous
+    // writer may have completed after the initial preflight probe.
+    async fn recheck_install(
+        &self, app: &tauri::AppHandle, plan: &Plan, deadline: tokio::time::Instant,
+    ) -> Result<(), String> {
+        let mut current = tokio::time::timeout_at(deadline, self.host.probe()).await
+            .map_err(|_| host::ACCESS)??;
+        let selected = tokio::time::timeout_at(deadline, community_release::resolve(
+            app, &current.platform, &current.arch, current.installed.as_ref(),
+        )).await.map_err(|_| host::UNAVAILABLE)??;
+        current.apply_history(&selected);
+        if !install_review_matches(&self.probe, &current, &self.selected, &selected)
+            || plan.review_sha256 != self.review(plan.owner_wallet.as_ref()) {
+            return Err("PREFLIGHT_STALE".into());
+        }
+        Ok(())
+    }
+
     async fn confirm_install(
         &self, window: tauri::WebviewWindow, app: &tauri::AppHandle, plan: &Plan,
     ) -> Result<(InstallApproval, tokio::time::Instant), String> {
@@ -336,16 +355,7 @@ impl Session {
         // bounded transport window only after approval and recheck the same
         // role identity, observed commissioning and authenticated selection.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-        let mut current = tokio::time::timeout_at(deadline, self.host.probe()).await
-            .map_err(|_| host::ACCESS)??;
-        let selected = tokio::time::timeout_at(deadline, community_release::resolve(
-            app, &current.platform, &current.arch, current.installed.as_ref(),
-        )).await.map_err(|_| host::UNAVAILABLE)??;
-        current.apply_history(&selected);
-        if !install_review_matches(&self.probe, &current, s, &selected)
-            || plan.review_sha256 != self.review(plan.owner_wallet.as_ref()) {
-            return Err("PREFLIGHT_STALE".into());
-        }
+        self.recheck_install(app, plan, deadline).await?;
         Ok((InstallApproval, deadline))
     }
 
@@ -478,6 +488,11 @@ impl Session {
                 // or installation dispatch is created on a denied dialog.
                 let writer = self.journal.writer()?;
                 let approval = if !self.probe.ready {
+                    if self.current()? != local { return Err("PREFLIGHT_STALE".into()); }
+                    // Do not prompt for an install that completed while this
+                    // caller was waiting to acquire the role writer. The
+                    // refreshed status can reconcile the original request.
+                    self.recheck_install(app, &plan, deadline).await?;
                     if self.current()? != local { return Err("PREFLIGHT_STALE".into()); }
                     let (approval, next_deadline) = self.confirm_install(
                         window.ok_or("INSTALLATION_NOT_AUTHORIZED")?, app, &plan,

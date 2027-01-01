@@ -94,6 +94,33 @@ fn install_consent_rechecks_exact_role_and_release_before_mutation() {
 }
 
 #[test]
+fn install_review_rejects_completed_preflight_without_reauthorizing() {
+    use super::super::{host::Probe, install_review_matches};
+    let mut selected = release();
+    for pin in ["config/genesis/genesis.cbor", "config/genesis/genesis-auth.cbor",
+        "network/r1/pinned-bootstrap.json", "network/r1/genesis-construction-input.json",
+        "lib/apqe/r1-profile-catalog.cbor"] {
+        selected.source_pins.insert(pin.into(), "aa".repeat(32));
+    }
+    let initial = json!({"platform":"linux","arch":"x86_64","installed":null,
+        "ready":false,"genesis_pins":{},"history":false,
+        "scope":"ab".repeat(32),"role_root":"/home/test/synergy"});
+    let original: Probe = serde_json::from_value(initial.clone()).unwrap();
+    let mut completed = initial;
+    completed["ready"] = json!(true);
+    completed["history"] = json!(true);
+    completed["genesis_pins"] = json!(selected.source_pins);
+    completed["installed"] = json!({"chain_id":9969,"role":"validator",
+        "release_id":selected.release_id,"package_sha256":selected.manifest_sha256,
+        "apqe_sha256":selected.apqe_sha256,"apqe_report_sha256":selected.apqe_report_sha256,
+        "publisher_manifest_sha256":selected.publisher_manifest_sha256});
+    let after: Probe = serde_json::from_value(completed).unwrap();
+    assert!(after.matches(&selected));
+    assert!(!install_review_matches(&original, &after, &selected, &selected));
+    // A second exact ready observation cannot acquire installation consent.
+    assert!(!install_review_matches(&after, &after, &selected, &selected));
+}
+#[test]
 fn identity_before_owner_binding_never_reports_registration() {
     let s = release();
     let initial = active();
