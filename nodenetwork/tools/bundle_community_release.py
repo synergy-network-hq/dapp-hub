@@ -5,6 +5,7 @@ publisher receipt. Its exact result and selected bootstrap are pinned by the
 release builder. The target replays APQE verification before installing bytes.
 """
 import argparse
+import errno
 import gzip
 import hashlib
 import io
@@ -13,6 +14,7 @@ import os
 from pathlib import Path, PurePosixPath
 import platform
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -248,6 +250,24 @@ def retain_installed(args, out, catalog, verified):
 
 
 
+def stage_archive(source, destination, expected):
+    """Reuse the exact archive in the fresh, unpublished assembly directory."""
+    with regular(source).open('rb') as original:
+        opened = os.fstat(original.fileno())
+        try:
+            os.link(source, destination, follow_symlinks=False)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            # The previous catalog can live on a different release volume.
+            with destination.open('xb') as staged:
+                shutil.copyfileobj(original, staged, length=1024**2)
+        else:
+            require(os.path.samestat(opened, destination.lstat()), 'Previous software archive replaced')
+        require(digest_file(destination) == expected, 'Previous software archive changed')
+        require(os.path.samestat(opened, regular(source).stat()), 'Previous software archive replaced')
+
+
 def assemble(args, out):
     check = read(args.verified, args.verification_sha256)
     v = json.loads(check)
@@ -323,8 +343,7 @@ def assemble(args, out):
     else:
         # A changed installer does not change this signed universal archive.
         original_archive, archive_hash = previous
-        require(digest_file(original_archive) == archive_hash, 'Previous software archive changed')
-        os.link(original_archive, folder/'package.tar.gz')
+        stage_archive(original_archive, folder/'package.tar.gz', archive_hash)
         entry['archive_sha256'] = archive_hash
     data = (json.dumps(catalog, sort_keys=True, separators=(',', ':'))+'\n').encode()
     (out/'catalog.json').write_bytes(data)

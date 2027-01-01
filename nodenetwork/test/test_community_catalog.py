@@ -1,14 +1,17 @@
 """Offline catalog retention only. APQE verification is a separate release step."""
+import errno
 import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import runpy
 import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 
 tools = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'tools/bundle_community_release.py'))
@@ -121,6 +124,43 @@ class InstalledCatalog(unittest.TestCase):
         archive.write_bytes(b'archive62')
         self.assertEqual(retain(self.args, self.out, catalog, verified), (archive, sha(b'archive62')))
         self.assertEqual(catalog['releases'], [current])
+        destination = self.out / 'package.tar.gz'
+        tools['stage_archive'](archive, destination, current['archive_sha256'])
+        self.assertTrue(archive.samefile(destination))
+
+    def test_cross_device_copy_verifies_the_staged_bytes(self):
+        source, destination = self.old / 'package.tar.gz', self.out / 'package.tar.gz'
+        original = b'signed archive' * 90000
+        source.write_bytes(original)
+        with patch.object(os, 'link', side_effect=OSError(errno.EXDEV, 'cross device')):
+            tools['stage_archive'](source, destination, sha(original))
+            self.assertEqual(destination.read_bytes(), original)
+            self.assertFalse(source.samefile(destination))
+            with self.assertRaises(FileExistsError):
+                tools['stage_archive'](source, destination, sha(original))
+            destination.unlink()
+            with patch('shutil.copyfileobj', side_effect=lambda src, dst, length: dst.write(b'truncated')):
+                with self.assertRaisesRegex(ValueError, 'archive changed'):
+                    tools['stage_archive'](source, destination, sha(original))
+        self.assertEqual(source.read_bytes(), original)
+
+    def test_unrelated_link_failures_and_replaced_originals_are_rejected(self):
+        source, destination = self.old / 'package.tar.gz', self.out / 'package.tar.gz'
+        source.write_bytes(b'archive')
+        with patch.object(os, 'link', side_effect=PermissionError(errno.EACCES, 'denied')):
+            with self.assertRaises(PermissionError):
+                tools['stage_archive'](source, destination, sha(b'archive'))
+        self.assertFalse(destination.exists())
+        link = os.link
+
+        def replace(original, staged, **kwargs):
+            original.rename(original.with_suffix('.saved'))
+            original.write_bytes(b'archive')
+            link(original, staged, **kwargs)
+
+        with patch.object(os, 'link', side_effect=replace):
+            with self.assertRaisesRegex(ValueError, 'archive replaced'):
+                tools['stage_archive'](source, destination, sha(b'archive'))
 
     def test_damaged_pinned_bytes(self):
         for path in (self.path, self.old / 'verified.json', self.old / 'source.tar.gz'):
