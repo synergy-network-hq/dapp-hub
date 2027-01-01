@@ -974,10 +974,16 @@ class Authorization:
   for field in ["binding","attempt_scopes","scope_sha256","schema"]{let mut wrong=state.clone();wrong[field]=Value::Null;assert!(attempt_scope(&wrong,&origin,"enroll").is_err(),"{field}")}
  }
  #[test]fn canceled_provider_history_is_terminal_only_when_every_exact_retry_is_terminal(){
-  use std::os::unix::fs::PermissionsExt;
   let dir=std::env::temp_dir().canonicalize().unwrap().join(format!("nn-unused-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
   struct Cleanup(std::path::PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}let _cleanup=Cleanup(dir.clone());std::fs::create_dir(&dir).unwrap();
-  fn save(path:&Path,value:&Value){std::fs::write(path,value.to_string()).unwrap();std::fs::set_permissions(path,std::fs::Permissions::from_mode(0o600)).unwrap()}
+  fn save(path: &Path, value: &Value) {
+   std::fs::write(path, value.to_string()).unwrap();
+   #[cfg(unix)]
+   {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+   }
+  }
   fn canceled(dir:&Path,binding:&Value,attempt:Value)->Value{
    let intent=json!({"binding":binding,"account_id":"account","name":"exact","provider_sha256":"c".repeat(64)});
    let format=if attempt.is_null(){"nodenetwork-vpn-undispatched-cancellation-v1"}else{"nodenetwork-vpn-unused-cancellation-v1"};
