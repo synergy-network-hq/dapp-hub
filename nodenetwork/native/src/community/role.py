@@ -123,7 +123,11 @@ def network_member(path):
         if len(pieces) != 5 or not re.fullmatch("[0-9a-f]{64}", pieces[3]):
             return False
         key = pieces[4]
-    return (key in ("package.json", "lib/apqe/r1-execution-selection.cbor", "lib/apqe/r1-execution-catalog.cbor")
+    # Owner-authorized transitions carry a detached public software release.
+    # Core authenticates these originals for both current and prior actions.
+    return (key in ("package.json", "lib/apqe/r1-execution-selection.cbor", "lib/apqe/r1-execution-catalog.cbor",
+                    "network/r1/release-manifest.cbor", "network/r1/release-manifest-signatures.cbor",
+                    "lib/apqe/release-root-policy.cbor")
             or re.fullmatch(r"lib/apqe/processing-[a-zA-Z0-9_.-]+", key) is not None)
 
 

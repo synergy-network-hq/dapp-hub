@@ -243,7 +243,7 @@ fn decode_sentry_retirement(value: Value, role: &str, machine: &str) -> Result<V
     }) || units.len() != 2 || !units.contains_key(&unit) || !units.contains_key("synergy-testnet-v3-relayer.service")
         || units.values().any(|state| {
             !exact(state, &["active", "pid"])
-                || !state["pid"].as_u64().is_some_and(|pid| pid <= u32::MAX.into()
+                || !state["pid"].as_u64().is_some_and(|pid| pid <= u64::from(u32::MAX)
                     && state["active"].as_bool() == Some(pid > 1) && pid != 1)
         }) || units["synergy-testnet-v3-relayer.service"]["active"] != false
     {

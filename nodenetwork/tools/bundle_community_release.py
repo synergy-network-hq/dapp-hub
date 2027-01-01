@@ -7,11 +7,13 @@ release builder. The target replays APQE verification before installing bytes.
 import argparse
 import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
 import platform
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -145,13 +147,123 @@ def history(directory):
         name = path.relative_to(directory).as_posix()
         require(name in ('network/r1/service-transport-upgrade.cbor',
                          'network/r1/service-transport-upgrade-history.json') or re.fullmatch(
-                    r'(?:network/r1/service-history/[a-f0-9]{64}/)?(?:package\.json|lib/apqe/'
-                    r'(?:r1-execution-(?:selection|catalog)\.cbor|processing-[a-zA-Z0-9_.-]+))', name),
+                    r'(?:network/r1/service-history/[a-f0-9]{64}/)?(?:package\.json|'
+                    r'network/r1/release-manifest(?:-signatures)?\.cbor|'
+                    r'lib/apqe/(?:(?:r1-execution-(?:selection|catalog)|release-root-policy)\.cbor'
+                    r'|processing-[a-zA-Z0-9_.-]+))', name),
                 'Unsupported public execution history member')
         originals[HISTORY+name] = (path, digest_file(path))
     require(HISTORY+'network/r1/service-transport-upgrade.cbor' in originals and
             HISTORY+'package.json' in originals, 'Missing signed execution origin')
     return dict(sorted(originals.items()))
+
+
+def check_installed_source(source, item, verification):
+    """Bind the copied installer inputs to the exact earlier verification."""
+    expected = {**item['source_pins'], 'bin/apqe': item['apqe_sha256'],
+                APQE_REPORT: item['apqe_report_sha256'],
+                'network/r1/release-manifest.cbor': verification['manifest_sha256']}
+    seen = set()
+    with tarfile.open(fileobj=io.BytesIO(source), mode='r|gz') as archive:
+        for member in archive:
+            path = member.name
+            require(name_ok(path) and path not in seen and member.isfile()
+                    and not member.issparse(), 'Invalid installed source')
+            if path == 'network/r1/release-manifest-signatures.cbor':
+                require(member.size > 0, 'Empty release signature collection')
+            seen.add(path)
+            if path in expected:
+                require(sha(archive.extractfile(member).read()) == expected.pop(path),
+                        'Different archived installer input')
+            elif path == 'lib/apqe/release-root-policy.cbor':
+                policy = archive.extractfile(member).read()
+                require(hashlib.sha3_384(policy).hexdigest() == verification['root_policy_sha3_384'],
+                        'Different original release policy')
+    require(not expected and {'network/r1/release-manifest-signatures.cbor',
+                              'lib/apqe/release-root-policy.cbor'} <= seen,
+            'Missing signed installation input')
+
+
+def retain_installed(args, out, catalog, verified):
+    """Keep the authenticated ancestry for exact installed-origin lookup.
+
+    The previous catalog pin comes from the verified Portal build. The new
+    signed release identifies its predecessor. Installed roles need that
+    release's own source and verification, never a second software archive.
+    Return an archive only for a rebuild of the same authenticated release.
+    """
+    if args.previous_catalog is None:
+        require(args.previous_catalog_sha256 is None, 'Missing previous catalog')
+        return None
+    prior = json.loads(read(args.previous_catalog, args.previous_catalog_sha256))
+    role = catalog['releases'][0]
+    require({k: v for k, v in prior.items() if k != 'releases'} ==
+            {k: v for k, v in catalog.items() if k != 'releases'},
+            'Previous catalog belongs to a different network or profile')
+    entries = prior['releases']
+    require(entries and all((item['platform'], item['arch']) == (role['platform'], role['arch'])
+                            and type(item['current']) is bool for item in entries),
+            'Invalid previous installation selection')
+    pending = {item['publisher_manifest_sha256']: item for item in entries}
+    heads = [item for item in entries if item['current']]
+    require(len(pending) == len(entries) and len(heads) == 1,
+            'Ambiguous previous installation selection')
+    head = heads[0]
+    same = head['publisher_manifest_sha256'] == verified['manifest_sha256']
+    digest, sequence = ((verified['manifest_sha256'], verified['sequence']) if same else
+                        (verified['previous_manifest'], args.previous_sequence))
+    require(head['publisher_manifest_sha256'] == digest,
+            'Previous catalog is not the authenticated predecessor')
+    archive = None
+    while pending:
+        require(digest in pending and re.fullmatch('[0-9a-f]{64}', digest),
+                'Broken previous catalog ancestry')
+        item = pending.pop(digest)
+        folder = args.previous_catalog.parent/digest
+        result = read(folder/'verified.json', item['verification_sha256'])
+        original = json.loads(result)
+        require(original['schema'] == verified['schema'] and original['release_authenticated'] is True
+                and original['chain_id'] == verified['chain_id'] and original['target'] == verified['target']
+                and original['manifest_sha256'] == digest and original['sequence'] == sequence
+                and original['package_sha256'] == item['package_sha256']
+                and original['minimum_release_sequence'] <= sequence
+                and 0 <= item['previous_sequence'] < sequence,
+                'Wrong authenticated predecessor record')
+        if same and item is head:
+            # Archive reuse predates the registration capability flag. The
+            # current operation probe supplies that flag on the rebuilt row.
+            require(original == verified and item['previous_sequence'] == args.previous_sequence,
+                    'Different verification for this publication')
+            archive = folder/'package.tar.gz', item['archive_sha256']
+        else:
+            require(digest != verified['manifest_sha256'] and set(item) == set(role)
+                    and type(item['registration_enabled']) is bool,
+                    'Invalid historical installation descriptor')
+            source = read(folder/'source.tar.gz', item['source_sha256'])
+            check_installed_source(source, item, original)
+            old = out/digest
+            old.mkdir()
+            (old/'verified.json').write_bytes(result)
+            (old/'source.tar.gz').write_bytes(source)
+            catalog['releases'].append(dict(item, current=False))
+        digest, sequence = original['previous_manifest'], item['previous_sequence']
+    return archive
+
+
+def stage_archive(source, destination, expected):
+    """Copy into the private assembly before the full catalog is published atomically."""
+    with regular(source).open('rb') as original:
+        opened = os.fstat(original.fileno())
+        # Even on the same volume the two catalogs must own independent bytes.
+        staged = destination.open('xb')
+        try:
+            with staged:
+                shutil.copyfileobj(original, staged, length=1024**2)
+            require(digest_file(destination) == expected, 'Previous software archive changed')
+            require(os.path.samestat(opened, regular(source).stat()), 'Previous software archive replaced')
+        except BaseException:
+            destination.unlink(missing_ok=True)
+            raise
 
 
 def assemble(args, out):
@@ -212,29 +324,25 @@ def assemble(args, out):
     (folder/'verified.json').write_bytes(check)
     source_hash = bundle(folder/'source.tar.gz', source)
     inventory = {k: (args.package/k, value) for k, value in sorted(files.items())}
-    if args.previous_catalog is not None:
-        # A changed installer does not change the signed universal archive.
-        # Reuse only the independently pinned package for this publication.
-        catalog = json.loads(read(args.previous_catalog, args.previous_catalog_sha256))
-        prior, = (r for r in catalog['releases']
-                  if r['publisher_manifest_sha256'] == v['manifest_sha256']
-                  and r['package_sha256'] == v['package_sha256'])
-        archive_hash = prior['archive_sha256']
-        original_archive = args.previous_catalog.parent/v['manifest_sha256']/'package.tar.gz'
-        require(digest_file(original_archive) == archive_hash, 'Previous software archive changed')
-        os.link(original_archive, folder/'package.tar.gz')
-    else:
-        archive_hash = bundle(folder/'package.tar.gz', {'package.json': (master, v['package_sha256']), **inventory})
     supported = registration_operations(read(args.package/'bin/apqe', files['bin/apqe']))
     entry = dict(platform='linux', arch='x86_64', current=True, registration_enabled=supported,
                  package_sha256=v['package_sha256'], publisher_manifest_sha256=v['manifest_sha256'],
                  apqe_sha256=files['bin/apqe'], apqe_report_sha256=files[APQE_REPORT],
                  source_pins={key: value[1] for key, value in public.items()},
-                 source_sha256=source_hash, archive_sha256=archive_hash,
+                 source_sha256=source_hash, archive_sha256=None,
                  previous_sequence=args.previous_sequence, verified_at_utc=args.verified_at_utc,
                  verification_sha256=args.verification_sha256)
     catalog = dict(chain_id=9969, nic_hex=g['nic_hex'], genesis_digest=g['genesis_digest_hex'],
                    profile_set=original['initial_profile_set_commitment_hex'], releases=[entry])
+    previous = retain_installed(args, out, catalog, v)
+    if previous is None:
+        entry['archive_sha256'] = bundle(folder/'package.tar.gz',
+                                         {'package.json': (master, v['package_sha256']), **inventory})
+    else:
+        # A changed installer does not change this signed universal archive.
+        original_archive, archive_hash = previous
+        stage_archive(original_archive, folder/'package.tar.gz', archive_hash)
+        entry['archive_sha256'] = archive_hash
     data = (json.dumps(catalog, sort_keys=True, separators=(',', ':'))+'\n').encode()
     (out/'catalog.json').write_bytes(data)
     return sha(data)
@@ -250,7 +358,8 @@ def main():
     parser.add_argument('--previous-sequence', required=True, type=int)
     parser.add_argument('--verified-at-utc', type=int)
     parser.add_argument('--history', type=Path)
-    parser.add_argument('--previous-catalog', type=Path)
+    parser.add_argument('--previous-catalog', type=Path,
+                        help='Prior verified build catalog for exact installed-origin recovery')
     parser.add_argument('--previous-catalog-sha256')
     args = parser.parse_args()
     require(args.output.is_absolute() and not os.path.lexists(args.output), 'Use a fresh release destination')

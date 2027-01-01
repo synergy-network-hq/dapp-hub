@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import './reference-design.css';
 import './workspace.css';
 import './operator.css';
-import nodeNetworkLogo from '../assets/workspace-logo.png';
+import nodeNetworkLogo from '../assets/workspace-logo.png?no-inline';
 import {WorkspaceIcon as Icon,WorkspaceButton as Button,WorkspaceCard,WorkspaceMetric} from './WorkspaceUI.jsx';
 export const NODE_NETWORK_SECTIONS=[
  {id:'overview',label:'Overview',icon:'home',title:'A clear view of your node.',description:'Everything you need to keep your node connected and running.'},

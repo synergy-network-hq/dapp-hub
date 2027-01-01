@@ -18,6 +18,7 @@ pub(super) fn local_master_root(platform: &str) -> Option<&'static str> {
 }
 
 const CONTROLLER: &str = "/opt/synergy/tmp/controller/controller.py";
+const TRANSPORT_UNAVAILABLE: &str = "This Portal platform has no qualified native controller transport.";
 const LIMIT: u64 = 1_000_000;
 const REQUEST_LIMIT: usize = 16_384;
 const IDENTITY_GENERATION_UNCERTAIN: &str = "Validator identity preparation outcome is uncertain. Preserve pending custody and read its status before another change.";
@@ -365,6 +366,12 @@ pub(super) fn protect_control_directory(directory: &Path) -> Result<(), String> 
     std::fs::set_permissions(directory,std::fs::Permissions::from_mode(0o700)).map_err(|_|"Cannot protect SSH control directory.".to_string())
 }
 
+// Authorization callers must never write a host pin without a protected directory.
+#[cfg(not(unix))]
+pub(super) fn protect_control_directory(_: &Path) -> Result<(), String> {
+    Err(TRANSPORT_UNAVAILABLE.into())
+}
+
 pub(super) fn control_directory(home:&Path)->Result<std::path::PathBuf,String>{
     if !home.is_absolute(){return Err("Operator home must be an absolute directory.".into());}
     let directory=home.join(".synergy-portal/ssh");
@@ -405,7 +412,7 @@ fn approved_host_line(target:&Target,set:Option<&str>,single:Option<&str>,debug:
     if required||set.is_some(){return Err("Selected endpoint has no independently compiled bootstrap host pin".into())}Ok(None)
 }
 pub(super) fn bootstrap_host_pin(target:&Target,directory:&Path)->Result<std::path::PathBuf,String>{
-    #[cfg(unix)]protect_control_directory(directory)?;
+    protect_control_directory(directory)?;
     if let Some(pin)=profile_host_pin(target,directory)?{return Ok(pin);}
     let line=approved_host_line(target,option_env!("SYNERGY_NODENETWORK_QUALIFICATION_HOST_PINS"),option_env!("SYNERGY_NODENETWORK_QUALIFICATION_HOST_PIN"),cfg!(debug_assertions),true)?.ok_or("Missing bootstrap host pin")?;
     qualification_host_pin(directory,&line)
@@ -456,7 +463,7 @@ fn profile_host_pin(target:&Target,directory:&Path)->Result<Option<std::path::Pa
 
 pub(super) fn retain_profile_host_pin(target:&Target,directory:&Path,line:&str)->Result<std::path::PathBuf,String>{
     use std::io::Write;
-    #[cfg(unix)]protect_control_directory(directory)?;
+    protect_control_directory(directory)?;
     let path=profile_host_pin_path(target,directory);
     let bytes=format!("{line}\n");
     if let Some(existing)=profile_host_pin(target,directory)?{
@@ -473,6 +480,7 @@ pub(super) fn retain_profile_host_pin(target:&Target,directory:&Path,line:&str)-
     Ok(path)
 }
 pub(super) fn qualification_host_pin(directory:&Path,pin:&str)->Result<std::path::PathBuf,String>{
+    protect_control_directory(directory)?;
     let expected=format!("{}\n",pin.trim());
     let path=directory.join(format!("isolated-qualification-{:x}.known-hosts",Sha256::digest(expected.as_bytes())));
     if path.exists()||path.is_symlink(){
@@ -493,7 +501,7 @@ pub(super) fn remote_command(target:&Target,directory:&Path,account:&str,remote:
 pub(super) fn remote_command_with_identity(target:&Target,directory:&Path,account:&str,remote:&str,known_hosts:Option<&Path>,identity:Option<&Path>)->Result<tokio::process::Command,String>{
     target.validate()?;
     if target.guest.is_some(){if identity.is_some(){return Err("Guest credential source is unsupported".into())}return crate::managed_guest::remote_command(target,directory,account,remote)}
-    #[cfg(unix)] protect_control_directory(directory)?;
+    protect_control_directory(directory)?;
     let socket=control_socket(target,directory,account);
     if socket.as_os_str().len()>95 {return Err("Portal SSH control path is too long on this platform.".into());}
     let qualification_pin=if known_hosts.is_none(){
@@ -1655,7 +1663,7 @@ pub(super) async fn execute_receipt_raw_locked(target:&Target,request:&Request,c
 async fn exchange(target:&Target,wire:&[u8],deadline:u64,control_dir:&Path,known_hosts:Option<&Path>,strict_receipt:bool,output_limit:u64) -> Result<Value,String> {
     target.validate()?;
     target.require_local_controller()?;
-    if !cfg!(unix) { return Err("This Portal platform has no qualified native controller transport.".into()); }
+    if !cfg!(unix) { return Err(TRANSPORT_UNAVAILABLE.into()); }
     let mut command = if target.kind=="local" {
         let mut c=tokio::process::Command::new("/usr/bin/sudo");
         c.args(["-n","/usr/bin/python3","-I","-B",CONTROLLER]); c
@@ -1720,6 +1728,7 @@ async fn exchange(target:&Target,wire:&[u8],deadline:u64,control_dir:&Path,known
         assert!(approved_host_line(&t,Some(&line),Some(&host_line("[127.0.0.1]:22280",1)),true,true).is_err());
         let legacy=host_line("[127.0.0.1]:22280",1);assert!(approved_host_line(&host_target("127.0.0.1",22280),Some(&legacy),Some(&host_line("[127.0.0.1]:22280",2)),true,true).is_err());
     }
+    #[cfg(unix)]
     #[test] fn isolated_host_pins_are_scoped_to_the_compiled_identity_and_reject_tampering(){
         let root=std::env::temp_dir().canonicalize().unwrap().join(format!("nn-host-pin-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         struct Cleanup(std::path::PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}let _cleanup=Cleanup(root.clone());
@@ -1773,6 +1782,43 @@ async fn exchange(target:&Target,wire:&[u8],deadline:u64,control_dir:&Path,known
         assert!(control_directory(Path::new("relative")).is_err());
         assert!(control_directory(&Path::new("/Users").join("x".repeat(80))).is_err());
     }
+    #[cfg(not(unix))]
+    #[test]
+    fn unsupported_transport_leaves_the_control_directory_absent() {
+        let path = std::env::temp_dir().join(format!("portal-ssh-test-{}", std::process::id()));
+        assert!(!path.try_exists().unwrap());
+        assert_eq!(protect_control_directory(&path), Err(TRANSPORT_UNAVAILABLE.into()));
+        assert!(!path.try_exists().unwrap());
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn unsupported_transport_preserves_existing_control_directory() {
+        let directory = std::env::temp_dir().join(format!("nn-existing-pins-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(directory.clone());
+        let existing = directory.join("existing.known-hosts");
+        std::fs::write(&existing, b"unchanged").unwrap();
+        let target = host_target("host.example", 22);
+        let line = host_line("host.example", 1);
+        let unavailable = Some(TRANSPORT_UNAVAILABLE.to_owned());
+        assert_eq!(retain_profile_host_pin(&target, &directory, &line).err(), unavailable);
+        assert_eq!(bootstrap_host_pin(&target, &directory).err(), unavailable);
+        assert_eq!(qualification_host_pin(&directory, &line).err(), unavailable);
+        assert_eq!(remote_command_with_identity(
+            &target, &directory, "synergy", "fixed", None, None
+        ).err(), unavailable);
+        assert_eq!(crate::node_bootstrap::retain_operator_identity(
+            &target, &directory, line.split_once(' ').unwrap().1
+        ).err(), unavailable);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        assert_eq!(std::fs::read(existing).unwrap(), b"unchanged");
+    }
+
     #[test] fn bootstrap_and_controller_never_share_the_same_ssh_master() {
         let target=Target{kind:"remote".into(),host:Some("host.example".into()),port:None,root:ROOT.into(),guest:None};
         let path=Path::new("/tmp/short");

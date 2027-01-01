@@ -36,7 +36,24 @@ export function WorkspaceMonitoring({target,permitted,onNavigate,progress}){
  </section>;
 }
 
-export function WorkspaceSetup({children,target,profile,permitted,onNavigate,controls,n,openWallet,targetScopeCurrent,targetSupported,selectedNetwork}){
+// Presentation only: the host supplies this receipt after the actual native
+// extension activation succeeds. An installed receipt, Tauri flag or local
+// permission alone is not an authenticated engineering activation.
+export function EngineeringSetupDiagnostics({step,n,native,permitted,engineeringActivation,software,controls,identity,history}){
+ const installed=n?.engineeringNode?.installed;
+ const digest=engineeringActivation?.releaseSha256;
+ const version=engineeringActivation?.version;
+ const active=native===true&&permitted===true&&!n?.recoverySuspended&&
+  typeof digest==='string'&&/^[a-f0-9]{64}$/.test(digest)&&typeof version==='string'&&version.length>0&&
+  installed?.releaseSha256===digest&&installed?.version===version&&
+  n?.installedVersions?.node===version&&n?.activationIds?.node===`engineering-${digest}`;
+ if(!active)return null;
+ if(step===1)return <details><summary>Engineering software diagnostics</summary>{software}{controls}</details>;
+ if(step===2)return <details><summary>Engineering saved-identity diagnostics</summary>{identity}{history}</details>;
+ return null;
+}
+
+export function WorkspaceSetup({children,target,profile,permitted,onNavigate,controls,n,openWallet,targetScopeCurrent,targetSupported,selectedNetwork,engineeringActivation}){
  const [step,setStep]=useState(0), heading=useRef(null);
  const [machine,roles,identity,history,software]=Children.toArray(children);
  const testnet=Number(profile?.chainId)===9969;
@@ -74,8 +91,7 @@ export function WorkspaceSetup({children,target,profile,permitted,onNavigate,con
     <div hidden={step!==0}>{machine}<details><summary>About the validator role</summary>{roles}</details></div>
     {step>0&&step<4&&<CommunityRegistration {...{flow,step,go,target,selectedNetwork,permitted}}/>}
     {step===3&&testnet&&(openWallet||n?.navigate)&&<button className="nn-link" onClick={openWallet||(()=>n.navigate('wallet'))}>View my Wallet <Icon name="wallet" size={16}/></button>}
-    {step===1&&<details><summary>Advanced software checks</summary>{software}{controls}</details>}
-    {step===2&&<details><summary>Inspect a saved identity</summary>{identity}{history}</details>}
+    <EngineeringSetupDiagnostics {...{step,n,native:flow.native,permitted,engineeringActivation,software,controls,identity,history}}/>
     {step===4&&<WorkspaceMonitoring {...{target,permitted,onNavigate}} progress={flow.problem?null:flow.progress}/>}
    </div>
    <div className="wf-footer"><button className="nn-link" disabled={!step} onClick={()=>go(step-1)}>Back</button>
