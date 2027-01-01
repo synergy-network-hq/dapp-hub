@@ -64,7 +64,7 @@ function HistoricalArtifactReview({children}) {
  return <section aria-label="Historical saved artifact review"><p className="native-source">Historical artifact reader: this saved profile is separate from the current lowercase Synergy installation. Unsupported artifacts remain unavailable; use the authenticated native controller for current installation state. These file reviews grant no operation authority.</p>{children}</section>;
 }
 
-export function NodeNetworkApp(){
+export function NodeNetworkApp({engineeringActivation=null}={}){
  const n=useNative(),[section,setSection]=useState('overview');
  const targetSettings=useTargetSelection(),target=targetSettings.target;
  const [savedDraft,setSavedDraft]=useState(()=>{try{return {...readProvisioningSnapshot(),error:''};}catch{return {form:emptyProvisioningDraft(),error:'Saved provisioning draft could not be read. Original storage is retained; saving is blocked until it is recovered.'};}});
@@ -226,7 +226,7 @@ export function NodeNetworkApp(){
    </div>}
    <p className="native-source">Public RPC observations from {profile.rpc}. These observations do not authenticate a provisioning target or approve enrollment.</p>
    <Resource value={live}>{data=><div className="native-grid"><Card title="Chain"><SourceAge updatedAt={data.chainReceivedAt} source="Selected public RPC chain-status read"/><Detail data={{network:profile.name,chainId:data.chain.chain_id,ready:data.chain.ready,lifecycle:data.chain.lifecycle,checkedAt:new Date(data.checkedAt).toLocaleString()}}/></Card>{['node','posy','sync'].map(name=><Card key={name} title={{node:'RPC node',posy:'PoSy consensus',sync:'Synchronization'}[name]}>{data.errors[name]?<ErrorMessage error={data.errors[name]}/>:<><SourceAge updatedAt={data.receivedAt?.[name]} source={`Selected public RPC ${name} observation`}/><Detail data={data.observations[name]}/></>}</Card>)}</div>}</Resource>
-  </WorkspaceDisclosure></WorkspaceOverview>:tab==='Validator setup'?<WorkspaceSetup target={targetSettings.unsaved?null:target} {...{profile,permitted,controls,n,targetScopeCurrent,targetSupported}} selectedNetwork={isCanonicalTestnetRpc(n.endpoint)} onNavigate={navigateSection}><TargetSettings selection={targetSettings} local={local}/>
+  </WorkspaceDisclosure></WorkspaceOverview>:tab==='Validator setup'?<WorkspaceSetup target={targetSettings.unsaved?null:target} {...{profile,permitted,controls,n,targetScopeCurrent,targetSupported,engineeringActivation}} selectedNetwork={isCanonicalTestnetRpc(n.endpoint)} onNavigate={navigateSection}><TargetSettings selection={targetSettings} local={local}/>
    <WorkspaceDisclosure title="Choose a node role" description="Available roles come from the reviewed master; unsupported roles stay unavailable." open>
    <Card title="Node roles"><ul className="node-role-catalog">{publicCreationRoles(nodeRoleCatalog(master?.roleCatalog)).map(role=><li key={role.id}><strong>{role.label}</strong><span>{role.description}</span>{role.id==='validator'?<small>Guided setup below. Requires admission and target authorization.</small>:<small>Provisioning is unavailable.</small>}</li>)}</ul></Card>
    </WorkspaceDisclosure>
