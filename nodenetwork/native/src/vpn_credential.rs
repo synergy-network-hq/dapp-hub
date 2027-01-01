@@ -148,7 +148,6 @@ async fn coordinator_read(raw: &[u8], provider: &str, runtime_pin: Option<&str>,
         }
     }
     let target = Target { kind: "remote".into(), host: Some(locator.host), port: Some(locator.port), root: node_controller::ROOT.into(), guest: None };
-    #[cfg(unix)] node_controller::protect_control_directory(control)?;
     let known = node_controller::qualification_host_pin(control, &locator.host_key)?;
     // A multiplexed SSH session does not recheck host keys. Retain only the
     // exact process-local session created with this locator; reconcile any

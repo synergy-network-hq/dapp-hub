@@ -171,7 +171,7 @@ pub(super) fn require_selected_operator_identity(target:&Target,directory:&Path,
  }Ok(())
 }
 pub(super) fn retain_operator_identity(target:&Target,directory:&Path,key:&str)->Result<Value,String>{
- #[cfg(unix)]node_controller::protect_control_directory(directory)?;
+ node_controller::protect_control_directory(directory)?;
  let canonical=parse_operator_public_key(key.as_bytes())?;
  if canonical.0!=key{return Err("Operator public identity must be canonical".into())}
  let path=operator_identity_path(target,directory)?;let raw=format!("{key}\n");
@@ -1596,6 +1596,7 @@ pub(super) async fn execute_bare_rollback(target:Target,operator:&str,release:&s
      assert!(validate_bootstrap_acknowledgement(&wrap(json!({})),release,&pin).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn target_operator_identity_is_public_only_immutable_and_scopes_controller_argv() {
       let folder=std::path::PathBuf::from("/private/tmp").join(format!("osi-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

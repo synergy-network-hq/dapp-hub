@@ -33,6 +33,7 @@ fn proxy_command(binding:&GuestBinding,args:&[String])->Result<String,String>{
  Ok(format!("/bin/sh -c {}",quote(&pipeline)))
 }
 fn pin_file(directory:&Path,target:&Target,binding:&GuestBinding)->Result<PathBuf,String>{
+ node_controller::protect_control_directory(directory)?;
  let bytes=format!("{} {}\n",alias(target),binding.ssh_host_public_key);let file=directory.join(format!("guest-{:x}.known-hosts",Sha256::digest(bytes.as_bytes())));
  if file.exists()||file.is_symlink(){let m=std::fs::symlink_metadata(&file).map_err(|_|"Guest host pin unavailable")?;
   #[cfg(unix)]{use std::os::unix::fs::MetadataExt;if m.uid()!=unsafe{libc::geteuid()}||m.mode()&0o777!=0o600||m.nlink()!=1{return Err("Guest host pin ownership changed".into())}}
@@ -44,7 +45,6 @@ fn pin_file(directory:&Path,target:&Target,binding:&GuestBinding)->Result<PathBu
 }
 pub(super) fn remote_command(target:&Target,directory:&Path,account:&str,remote:&str)->Result<tokio::process::Command,String>{
  target.validate()?;if !matches!(account,"synergy"|"synergy-nodenetwork"){return Err("Guest account must match the approved managed image".into())}
- #[cfg(unix)]node_controller::protect_control_directory(directory)?;
  let binding=target.guest.as_ref().ok_or("Missing managed guest binding")?;
  let mut physical=target.clone();physical.guest=None;
  let pin=pin_file(directory,target,binding)?;
@@ -115,6 +115,17 @@ pub async fn portal_nodenetwork_select_guest(window:tauri::WebviewWindow,app:tau
  fn binding()->GuestBinding{let bytes=[b"\0\0\0\x0bssh-ed25519\0\0\0 ".as_slice(),&[7u8;32]].concat();GuestBinding{guest_id:"validator-guest".into(),create_request_sha256:"a".repeat(64),ssh_host_public_key:format!("ssh-ed25519 {}",STANDARD.encode(&bytes)),ssh_host_fingerprint:format!("SHA256:{}",STANDARD.encode(Sha256::digest(bytes)).trim_end_matches('='))}}
  fn target()->Target{Target{kind:"remote".into(),host:Some("host.example".into()),port:Some(22),root:"/opt/synergy".into(),guest:Some(binding())}}
  #[test]fn exact_guest_binding_changes_journal_and_never_becomes_portal_loopback(){let t=target();assert!(t.validate().is_ok());assert_eq!(t.journal_identity()["host"],"host.example");assert_eq!(t.journal_identity()["guest"]["guest_id"],"validator-guest");let mut physical=t.clone();physical.guest=None;assert_ne!(t.journal_identity(),physical.journal_identity());let mut wrong=t.clone();wrong.guest.as_mut().unwrap().ssh_host_fingerprint="SHA256:changed".into();assert!(wrong.validate().is_err());wrong=t;wrong.kind="local".into();wrong.host=None;wrong.port=None;assert!(wrong.validate().is_err());}
+ #[cfg(not(unix))]
+ #[test]
+ fn unsupported_guest_transport_never_writes_a_pin() {
+  let directory = std::env::temp_dir().join(format!("nn-guest-pins-{}", std::process::id()));
+  std::fs::create_dir(&directory).unwrap();
+  let guest = target();
+  let refused = node_controller::protect_control_directory(&directory).unwrap_err();
+  assert_eq!(remote_command(&guest, &directory, "synergy", "fixed").err(), Some(refused));
+  std::fs::remove_dir(directory).unwrap();
+ }
+ #[cfg(unix)]
  #[test]fn guest_proxy_can_only_reuse_physical_mux_and_pins_inner_identity(){
   let directory=std::env::temp_dir().canonicalize().unwrap().join(format!("nn-guest-proxy-{}",std::process::id()));assert!(!directory.exists());std::fs::create_dir(&directory).unwrap();
   #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;std::fs::set_permissions(&directory,std::fs::Permissions::from_mode(0o700)).unwrap();}
