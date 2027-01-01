@@ -49,22 +49,31 @@ code=code.replace(/['"]\.\/WorkspaceUI\.jsx['"]/g,JSON.stringify(icons)).replace
  .replace(/(["'])react(?:\/jsx-runtime)?\1/g,match=>JSON.stringify(new URL(`file://${require.resolve(match.includes('jsx-runtime')?'react/jsx-runtime':'react')}`).href))
  .replace(/(['"])(\.\/[^'"]+)\1/g,(_,quote,path)=>JSON.stringify(new URL(path,new URL('../src/TargetSettings.jsx',import.meta.url)).href));
 const {TargetSettings}=await import(dataUrl(code));
-function settings(local,kind='remote'){
- return TargetSettings({local,selection:{target:{kind:'remote',host:'saved.example',root:'/opt/synergy'},draft:{kind,host:'saved.example',port:'22'},snapshot:{},updateDraft(){},save(){},loadSavedChoice(){}}});
+function settings(local,kind='remote',extra={}){
+ return TargetSettings({local,selection:{target:{kind:'remote',host:'saved.example',root:'/opt/synergy'},draft:{kind,host:'saved.example',port:'22'},snapshot:{},updateDraft(){},save(){},loadSavedChoice(){},...extra}});
 }
 test('actual target settings disables unsupported saves but preserves monitor-only and saved target',()=>{
  const html=renderToStaticMarkup(settings(observed('windows')));
  assert.match(html,/<button[^>]*disabled=""[^>]*>[\s\S]*?This computer/);
  assert.match(html,/<button[^>]*disabled=""[^>]*>[\s\S]*?Another computer/);
  assert.match(html,/<button disabled="">Save computer/);
- assert.match(html,/C:\\ProgramData\\synergy/);
+ assert.doesNotMatch(html,/C:\\ProgramData\\synergy/);
+ assert.match(html,/aria-label="Remote validator SSH account"[^>]*value="synergy"/);
+ assert.match(html,/aria-label="Remote validator SSH port"[^>]*value="22"/);
  assert.match(html,/value="saved.example"/);
  assert.match(html,/Public network monitoring remains available/);
  const monitor=renderToStaticMarkup(settings(observed('windows'),'monitor'));
  assert.match(monitor,/<button>Save view only/);
  assert.match(monitor,/node keeps running/);
  const mac=renderToStaticMarkup(settings(observed('macos')));
- assert.match(mac,/\/Library\/Application Support\/synergy/);
+ assert.doesNotMatch(mac,/\/Library\/Application Support\/synergy/);
+ assert.match(mac,/Portal uses your existing SSH connection/);
+ assert.match(mac,/Saving a choice does not install software or start a node/);
  assert.match(mac,/<button[^>]*aria-pressed="true"[^>]*>[\s\S]*?Another computer/);
  assert.match(mac,/<button>Save computer/);
+ const unsaved=renderToStaticMarkup(settings(observed('macos'),'remote',{unsaved:true,draft:{kind:'remote',roleAccount:'operator',host:'new.example',port:'2207'}}));
+ assert.match(unsaved,/value="operator"/);
+ assert.match(unsaved,/value="2207"/);
+ assert.match(unsaved,/Save this computer to review its installation/);
+ assert.doesNotMatch(unsaved,/value="saved.example"/);
 });
