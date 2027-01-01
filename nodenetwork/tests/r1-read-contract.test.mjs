@@ -1,4 +1,4 @@
-import {formatNativeAddress,encodeTransactionIdentifier} from "../../../../../PortableSSD/02-Synergy-Network/30-Shared/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
+import {formatNativeAddress,encodeTransactionIdentifier} from "@synergy-network/apqe-presentation";
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {r1NetworkCoordinate,sameR1NetworkCoordinate,r1PublicReadRequest} from '../../shared/data-view/src/r1-read-contract.js';

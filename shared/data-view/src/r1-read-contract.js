@@ -1,4 +1,4 @@
-import {isAccountReadAddress, isAccountAddress, isTransactionIdentifier} from "../../../../../../PortableSSD/02-Synergy-Network/30-Shared/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
+import {isAccountReadAddress, isAccountAddress, isTransactionIdentifier} from "@synergy-network/apqe-presentation";
 // Wire validation only; the expected coordinate must come from independently
 // authenticated Genesis authority. Matching these fields never verifies a proof.
 // Mirrors Core synergy-rpc/r1_read.rs and protocol-types/network_r1.rs.

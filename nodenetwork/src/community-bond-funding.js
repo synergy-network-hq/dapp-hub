@@ -1,4 +1,4 @@
-import {isAccountAddress} from "../../../../../PortableSSD/02-Synergy-Network/30-Shared/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
+import {isAccountAddress} from "@synergy-network/apqe-presentation";
 import {createElement as h} from 'react';
 import {amount} from '@synergy-network/dapp-data-view';
 import {sameR1NetworkCoordinate} from '@synergy-network/dapp-data-view/r1-read-contract';

@@ -58,6 +58,9 @@ importers:
 
   nodenetwork:
     dependencies:
+      '@synergy-network/apqe-presentation':
+        specifier: git+https://github.com/synergy-network-hq/testnet-9969.git#cbd881c874ceecfc4b6271b868f788e9b34624bb&path:21-Aegis-Engine/synergy-address-engine/bindings/javascript
+        version: git+https://github.com/synergy-network-hq/testnet-9969.git#cbd881c874ceecfc4b6271b868f788e9b34624bb&path:21-Aegis-Engine/synergy-address-engine/bindings/javascript
       '@synergy-network/dapp-data-view':
         specifier: link:../shared/data-view
         version: link:../shared/data-view
@@ -95,7 +98,11 @@ importers:
         specifier: link:../shared/data-view
         version: link:../shared/data-view
 
-  shared/data-view: {}
+  shared/data-view:
+    dependencies:
+      '@synergy-network/apqe-presentation':
+        specifier: git+https://github.com/synergy-network-hq/testnet-9969.git#cbd881c874ceecfc4b6271b868f788e9b34624bb&path:21-Aegis-Engine/synergy-address-engine/bindings/javascript
+        version: git+https://github.com/synergy-network-hq/testnet-9969.git#cbd881c874ceecfc4b6271b868f788e9b34624bb&path:21-Aegis-Engine/synergy-address-engine/bindings/javascript
 
   shared/transaction-approval: {}
 
@@ -227,6 +234,10 @@ packages:
 
   '@rolldown/pluginutils@1.0.1':
     resolution: {integrity: sha512-2j9bGt5Jh8hj+vPtgzPtl72j0yRxHAyumoo6TNfAjsLB04UtpSvPbPcDcBMxz7n+9CYB0c1GxQFxYRg2jimqGw==}
+
+  '@synergy-network/apqe-presentation@git+https://github.com/synergy-network-hq/testnet-9969.git#cbd881c874ceecfc4b6271b868f788e9b34624bb&path:21-Aegis-Engine/synergy-address-engine/bindings/javascript':
+    resolution: {commit: cbd881c874ceecfc4b6271b868f788e9b34624bb, path: 21-Aegis-Engine/synergy-address-engine/bindings/javascript, repo: https://github.com/synergy-network-hq/testnet-9969.git, type: git}
+    version: 1.0.0
 
   '@types/react@19.3.0':
     resolution: {integrity: sha512-N0rFCuH9YoxG9/m61l9MfpJKfmLOVU0em7ipIz6TRgSSkvReLB9vL85GB+yr8Bs5leqpvg96JSwF4ZS1s4viQg==}
@@ -629,6 +640,10 @@ snapshots:
     optional: true
 
   '@rolldown/pluginutils@1.0.1': {}
+
+  '@synergy-network/apqe-presentation@git+https://github.com/synergy-network-hq/testnet-9969.git#cbd881c874ceecfc4b6271b868f788e9b34624bb&path:21-Aegis-Engine/synergy-address-engine/bindings/javascript':
+    dependencies:
+      '@noble/hashes': 1.8.0
 
   '@types/react@19.3.0':
     dependencies:

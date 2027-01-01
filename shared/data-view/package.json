@@ -12,5 +12,8 @@
   },
   "peerDependencies": {
     "react": ">=18"
+  },
+  "dependencies": {
+    "@synergy-network/apqe-presentation": "git+https://github.com/synergy-network-hq/testnet-9969.git#cbd881c874ceecfc4b6271b868f788e9b34624bb&path:21-Aegis-Engine/synergy-address-engine/bindings/javascript"
   }
 }

@@ -1,4 +1,4 @@
-import {checksumWalletBody, isNativeAddress} from "../../../../../PortableSSD/02-Synergy-Network/30-Shared/21-Aegis-Engine/synergy-address-engine/bindings/javascript/index.js";
+import {checksumWalletBody, isNativeAddress} from "@synergy-network/apqe-presentation";
 
 // The checksum covers only the 20-byte body. It establishes presentation,
 // never possession, registration or validator authority.
