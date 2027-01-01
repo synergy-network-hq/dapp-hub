@@ -80,6 +80,14 @@ enum Action {
     Deliver(Approval),
 }
 
+// A native dialog grants this invocation only; no renderer-supplied grant
+// and no persistent permission to install on a later request.
+struct InstallApproval;
+
+fn install_review_matches(before: &Probe, after: &Probe, selected: &Selected, current: &Selected) -> bool {
+    !before.ready && before == after && selected == current && after.matches(current)
+}
+
 struct Session {
     host: Host,
     probe: Probe,
@@ -282,10 +290,44 @@ impl Session {
         Ok(result)
     }
 
-    async fn start(mut self, plan: Plan) -> Result<Value, String> {
-        let _writer = self.journal.writer()?;
+    async fn confirm_install(
+        &self, window: tauri::WebviewWindow, app: &tauri::AppHandle, plan: &Plan,
+    ) -> Result<(InstallApproval, tokio::time::Instant), String> {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+        if !self.host.can_install(&self.probe) { return Err(host::NEEDS_NATIVE.into()); }
+        let s = &self.selected;
+        let message = format!(
+            "Install or complete the exact authenticated validator software once.\nTarget: {}\nRole: validator · Testnet 9969\nRole root: {}\nPlatform: {} / {}\nRelease: {}\nPublisher manifest SHA-256: {}\nPackage manifest SHA-256: {}\nSource archive SHA-256: {}\nRelease archive SHA-256: {}\nGenesis digest: {}\nReviewed request: {}\nReview SHA-256: {}\n\nThis authorizes software installation only, not Wallet approval, custody, finalized registration or participation. Cancel to leave installation unchanged.",
+            self.host.install_target_label(), self.probe.role_root, self.probe.platform, self.probe.arch,
+            s.release_id, s.publisher_manifest_sha256, s.manifest_sha256, s.source_sha256,
+            s.archive_sha256, s.genesis_digest, plan.request_id, plan.review_sha256,
+        );
+        let confirmed = tauri::async_runtime::spawn_blocking(move || window.dialog().message(message)
+            .parent(&window).title("Authorize exact NodeNetwork validator installation")
+            .buttons(MessageDialogButtons::OkCancelCustom("Install selected release once".into(), "Cancel".into()))
+            .blocking_show()).await.map_err(|_| "Native installation review interrupted")?;
+        if !confirmed { return Err("INSTALLATION_NOT_AUTHORIZED".into()); }
+        // A human review may outlast the transport timeout. Start a fresh
+        // bounded transport window only after approval and recheck the same
+        // role identity, observed commissioning and authenticated selection.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let mut current = tokio::time::timeout_at(deadline, self.host.probe()).await
+            .map_err(|_| host::ACCESS)??;
+        let selected = tokio::time::timeout_at(deadline, community_release::resolve(
+            app, &current.platform, &current.arch, current.installed.as_ref(),
+        )).await.map_err(|_| host::UNAVAILABLE)??;
+        current.apply_history(&selected);
+        if !install_review_matches(&self.probe, &current, s, &selected)
+            || plan.review_sha256 != self.review(plan.owner_wallet.as_ref()) {
+            return Err("PREFLIGHT_STALE".into());
+        }
+        Ok((InstallApproval, deadline))
+    }
+
+    async fn start(mut self, plan: Plan, approval: Option<InstallApproval>) -> Result<Value, String> {
         self.journal.ensure(&plan)?;
         if !self.probe.ready {
+            let _one_use = approval.ok_or("INSTALLATION_NOT_AUTHORIZED")?;
             self.host.install(&self.probe, &self.selected).await?;
             let mut current = self.host.probe().await?;
             current.apply_history(&self.selected);
@@ -354,7 +396,9 @@ impl Session {
     async fn operate(
         self,
         action: Action,
-        deadline: tokio::time::Instant,
+        mut deadline: tokio::time::Instant,
+        app: &tauri::AppHandle,
+        window: Option<tauri::WebviewWindow>,
     ) -> Result<Value, String> {
         let local = self.current()?;
         match action {
@@ -396,17 +440,36 @@ impl Session {
                     }
                 }
                 let plan = self.id(
-                    match local {
-                        Some(p) => p.request_id,
+                    match local.as_ref() {
+                        Some(p) => p.request_id.clone(),
                         None => journal::random_id()?,
                     },
                     owner,
                 );
-                // Retain before sending. A second caller can only observe
-                // the same request or a conflict under the same role lock.
+                // Serialize the local role before review; no retained intent
+                // or installation dispatch is created on a denied dialog.
+                let writer = self.journal.writer()?;
+                let approval = if !self.probe.ready {
+                    if self.current()? != local { return Err("PREFLIGHT_STALE".into()); }
+                    let (approval, next_deadline) = self.confirm_install(
+                        window.ok_or("INSTALLATION_NOT_AUTHORIZED")?, app, &plan,
+                    ).await?;
+                    if self.current()? != local { return Err("PREFLIGHT_STALE".into()); }
+                    deadline = next_deadline;
+                    Some(approval)
+                } else {
+                    // Already-ready exact recovery and owner reconciliation do
+                    // not install software and need no installation dialog.
+                    None
+                };
+                // Retain before sending and retain the lock in the detached
+                // one-use dispatch even if its response times out.
                 self.journal.ensure(&plan)?;
                 let wait = self.resume(&plan);
-                let task = tauri::async_runtime::spawn(async move { self.start(plan).await });
+                let task = tauri::async_runtime::spawn(async move {
+                    let _hold = writer;
+                    self.start(plan, approval).await
+                });
                 match tokio::time::timeout_at(deadline, task).await {
                     Ok(Ok(result)) => result,
                     _ => Ok(wait),
@@ -476,6 +539,7 @@ async fn run(
     app: tauri::AppHandle,
     input: ControllerTarget,
     action: Action,
+    window: Option<tauri::WebviewWindow>,
 ) -> Result<Value, String> {
     let deadline = tokio::time::Instant::now()
         + Duration::from_secs(if matches!(&action, Action::Inspect(_)) {
@@ -545,11 +609,12 @@ async fn run(
         selected,
         journal,
     }
-    .operate(action, deadline)
+    .operate(action, deadline, &app, window)
     .await
 }
 
 pub(crate) async fn request(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     target: ControllerTarget,
     r: Request,
@@ -578,7 +643,7 @@ pub(crate) async fn request(
             }
             match tokio::time::timeout(
                 Duration::from_secs(10),
-                run(app, target, Action::Inspect(status)),
+                run(app, target, Action::Inspect(status), None),
             )
             .await
             {
@@ -604,7 +669,7 @@ pub(crate) async fn request(
             {
                 return Err(MISMATCH.into());
             }
-            run(app, target, Action::Start(start)).await
+            run(app, target, Action::Start(start), Some(window)).await
         }
         _ => Err(MISMATCH.into()),
     }
@@ -617,7 +682,7 @@ pub(crate) async fn submit(
     envelope: Value,
 ) -> Result<Value, String> {
     let action = Action::Deliver(Approval { original, envelope });
-    tokio::time::timeout(Duration::from_secs(30), run(app, target, action))
+    tokio::time::timeout(Duration::from_secs(30), run(app, target, action, None))
         .await
         .map_err(|_| wire::UNCERTAIN)?
 }

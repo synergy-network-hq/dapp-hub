@@ -36,7 +36,7 @@ const GENESIS: [&str; 5] = [
     "lib/apqe/r1-profile-catalog.cbor",
 ];
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Probe {
     pub platform: String,
@@ -96,6 +96,14 @@ fn descriptor(s: &Selected) -> Value {
     json!({"chain_id":9969,"role":"validator","release_id":s.release_id,"package_sha256":s.manifest_sha256,
       "apqe_sha256":s.apqe_sha256,"apqe_report_sha256":s.apqe_report_sha256,"publisher_manifest_sha256":s.publisher_manifest_sha256})
 }
+// Preserve the existing native controller's internal Gateway exclusion for
+// community status, install and Wallet approval delivery alike.
+fn excluded_community_host(host: Option<&str>) -> bool {
+    host.is_some_and(|host| {
+        host == "167.86.83.83" || host.eq_ignore_ascii_case("synergy-devrpc")
+    })
+}
+
 fn credentials(account: &str) -> bool {
     !account.is_empty()
         && !account.starts_with('-')
@@ -195,6 +203,9 @@ fn native_exe() -> &'static str {
 
 impl Host {
     pub fn open(app: &tauri::AppHandle, input: ControllerTarget) -> Result<Self, String> {
+        if excluded_community_host(input.host.as_deref()) {
+            return Err("Internal Synergy Gateway is outside user NodeNetwork".into());
+        }
         if !input.root.is_empty() || input.guest.is_some() {
             return Err(
                 "Choose the authorized role account on this machine or a dedicated host.".into(),
@@ -244,6 +255,9 @@ impl Host {
 
     fn desktop(&self) -> bool {
         self.account.is_none() && !cfg!(target_os = "linux")
+    }
+    pub fn install_target_label(&self) -> String {
+        format!("{} · role login {}", self.target.label(), self.account.as_deref().unwrap_or("local user"))
     }
     pub fn key(&self, probe: &Probe) -> String {
         let public = json!([self.target.journal_identity(), self.account, probe.scope]);
@@ -460,5 +474,20 @@ impl Host {
         };
         let answer = self.call(command, control, vec![], &body).await?;
         Progress::open(&answer, s, id, owner)
+    }
+}
+
+#[cfg(test)]
+mod host_scope_tests {
+    use super::excluded_community_host;
+
+    #[test]
+    fn community_route_preserves_internal_gateway_exclusion_before_host_access() {
+        for host in ["167.86.83.83", "synergy-devrpc", "SYNERGY-DEVRPC"] {
+            assert!(excluded_community_host(Some(host)));
+        }
+        assert!(!excluded_community_host(None));
+        assert!(!excluded_community_host(Some("validator.example.invalid")));
+        assert!(!excluded_community_host(Some("127.0.0.1")));
     }
 }

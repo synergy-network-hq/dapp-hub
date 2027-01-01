@@ -345,13 +345,15 @@ def invoke(root, operation, expected, genesis_pins):
             require(row["path"] == name and files[relative] == row["sha256"])
             holds.enter_context(member(root/relative, row["sha256"]))
         require(os.path.samestat(os.fstat(descriptor), root.lstat()))
-        os.chdir(root)
-        # Match the native Linux installer's held descriptor path. A direct
-        # execveat(AT_EMPTY_PATH) can fail with ENOENT on translated Linux
-        # when the file is close-on-exec. Keep it and all providers private.
-        # Only the verified executable receives the original stdin frame.
-        os.execve(f"/proc/self/fd/{verifier.fileno()}",
-                  [str(root/"bin/apqe"), operation, str(root)], {})
+        os.fchdir(descriptor)
+        # Launch the verified inode, never re-open its pathname for execution.
+        # Translated Linux needs the read-only executable descriptor across
+        # execveat to resolve current_exe to the authenticated installation.
+        # All provider and directory handles remain close-on-exec.
+        executable = verifier.fileno()
+        require(os.path.samestat(os.fstat(executable), (root/"bin/apqe").lstat()))
+        os.set_inheritable(executable, True)
+        os.execve(executable, [str(root/"bin/apqe"), operation, str(root)], {})
 
 
 def scope_digest(user, home, root):

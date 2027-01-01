@@ -133,7 +133,7 @@ class RoleReceiver(unittest.TestCase):
             with self.assertRaises(ValueError):
                 role.probe(self.root)
 
-    def test_role_exec_uses_the_held_checked_file_without_inheriting_descriptors(self):
+    def test_role_exec_inherits_only_checked_executable_by_descriptor(self):
         from unittest.mock import patch
         files = {}
         def retained(name, raw):
@@ -158,15 +158,27 @@ class RoleReceiver(unittest.TestCase):
         def inspect(directory, observed):
             observed.update(pins)
             return expected, True
-        def execute(held, argv, env):
-            self.assertTrue(held.startswith("/proc/self/fd/"))
-            fd = int(held.rsplit("/",1)[1])
-            self.assertFalse(os.get_inheritable(fd))
-            self.assertTrue(os.path.samestat(os.fstat(fd), (self.root/"bin/apqe").stat()))
+        original = self.root/"bin/apqe"
+        held_files = []
+        fdopen = os.fdopen
+        def track(*args, **kwargs):
+            handle = fdopen(*args, **kwargs)
+            held_files.append(handle)
+            return handle
+        def execute(fd, argv, env):
+            self.assertIsInstance(fd, int)
+            self.assertEqual([h.fileno() for h in held_files
+                              if not h.closed and os.get_inheritable(h.fileno())], [fd])
+            self.assertTrue(os.path.samestat(os.fstat(fd), original.stat()))
+            # Replacing the directory entry cannot redirect the pending exec.
+            original.rename(original.with_suffix(".previous"))
+            original.write_bytes(b"replacement")
+            self.assertFalse(os.path.samestat(os.fstat(fd), original.stat()))
+            self.assertEqual(os.read(fd, 128), b"non-executable test input")
             self.assertEqual(argv, [str(self.root/"bin/apqe"), "provision.status", str(self.root)])
             self.assertEqual(env, {})
-        with patch.object(role, "probe", side_effect=inspect), patch.object(role.os, "chdir"), \
-                patch.object(role.os, "execve", side_effect=execute) as launched:
+        with patch.object(role, "probe", side_effect=inspect), patch.object(role.os, "fchdir"), \
+                patch.object(role.os, "fdopen", side_effect=track), patch.object(role.os, "execve", side_effect=execute) as launched:
             role.invoke(self.root, "provision.status", expected, pins)
             launched.assert_called_once()
             (self.root/"bin/apqe").write_bytes(b"changed image")

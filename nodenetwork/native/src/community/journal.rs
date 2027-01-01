@@ -13,7 +13,7 @@ const STORE: &str =
     "The native operation record could not be reconciled. The existing registration is preserved.";
 const BUSY: &str = "This installation already has an operation in progress.";
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Plan {
     pub request_id: String,

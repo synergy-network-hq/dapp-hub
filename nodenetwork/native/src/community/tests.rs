@@ -73,6 +73,27 @@ fn accepted(s: &Selected, v: &Value) -> bool {
     .is_ok()
 }
 #[test]
+fn install_consent_rechecks_exact_role_and_release_before_mutation() {
+    use super::super::{host::Probe, install_review_matches};
+    let s = release();
+    let raw = json!({"platform":"linux","arch":"x86_64","installed":null,
+        "ready":false,"genesis_pins":{},"history":false,"scope":"ab".repeat(32),"role_root":"/home/test/synergy"});
+    let probe = |v: Value| serde_json::from_value::<Probe>(v).unwrap();
+    let original = probe(raw.clone());
+    assert!(install_review_matches(&original, &probe(raw.clone()), &s, &release()));
+    for (key, value) in [("scope",json!("cd".repeat(32))),("role_root",json!("/other/root")),
+        ("arch",json!("aarch64")),("history",json!(true)),("ready",json!(true)),
+        ("genesis_pins",json!({"another":"pin"}))] {
+        let mut altered = raw.clone(); altered[key] = value;
+        assert!(!install_review_matches(&original, &probe(altered), &s, &release()));
+    }
+    let mut changed = release(); changed.source_sha256 = "c".repeat(64);
+    assert!(!install_review_matches(&original, &probe(raw.clone()), &s, &changed));
+    let mut changed = release(); changed.release_id = "other-release".into();
+    assert!(!install_review_matches(&original, &probe(raw), &s, &changed));
+}
+
+#[test]
 fn identity_before_owner_binding_never_reports_registration() {
     let s = release();
     let initial = active();

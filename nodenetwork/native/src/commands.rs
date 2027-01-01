@@ -401,7 +401,7 @@ pub async fn portal_nodenetwork_controller(window:tauri::WebviewWindow,app:tauri
  use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
  main_only(&window)?;
  if matches!(request.operation.as_str(),"provision.start"|"provision.status"){
-  return crate::community::request(app,target,request).await;
+  return crate::community::request(window,app,target,request).await;
  }
  let target=target.legacy()?;
  if target.host.as_deref()==Some("167.86.83.83") || target.host.as_deref()==Some("synergy-devrpc") { return Err("Internal Synergy Gateway is outside user NodeNetwork".into()); }

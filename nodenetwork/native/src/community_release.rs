@@ -14,6 +14,7 @@ use tauri::Manager;
 const UNAVAILABLE: &str = "The authenticated installer for this computer is unavailable.";
 const DIFFERENT: &str = "The installed release differs from its authenticated origin.";
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct Selected {
     pub registration_enabled: bool,
     pub archive: Option<PathBuf>,
