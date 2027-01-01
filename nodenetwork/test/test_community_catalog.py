@@ -126,9 +126,13 @@ class InstalledCatalog(unittest.TestCase):
         self.assertEqual(catalog['releases'], [current])
         destination = self.out / 'package.tar.gz'
         tools['stage_archive'](archive, destination, current['archive_sha256'])
-        self.assertTrue(archive.samefile(destination))
+        self.assertFalse(archive.samefile(destination))
+        archive.write_bytes(b'old catalog changed')
+        self.assertEqual(destination.read_bytes(), b'archive62')
+        destination.write_bytes(b'new catalog changed')
+        self.assertEqual(archive.read_bytes(), b'old catalog changed')
 
-    def test_cross_device_copy_verifies_the_staged_bytes(self):
+    def test_cross_device_copy_verifies_staged_bytes_and_never_overwrites(self):
         source, destination = self.old / 'package.tar.gz', self.out / 'package.tar.gz'
         original = b'signed archive' * 90000
         source.write_bytes(original)
@@ -136,31 +140,34 @@ class InstalledCatalog(unittest.TestCase):
             tools['stage_archive'](source, destination, sha(original))
             self.assertEqual(destination.read_bytes(), original)
             self.assertFalse(source.samefile(destination))
+            destination.write_bytes(b'existing')
             with self.assertRaises(FileExistsError):
                 tools['stage_archive'](source, destination, sha(original))
+            self.assertEqual(destination.read_bytes(), b'existing')
             destination.unlink()
             with patch('shutil.copyfileobj', side_effect=lambda src, dst, length: dst.write(b'truncated')):
                 with self.assertRaisesRegex(ValueError, 'archive changed'):
                     tools['stage_archive'](source, destination, sha(original))
+        self.assertFalse(destination.exists())
         self.assertEqual(source.read_bytes(), original)
 
-    def test_unrelated_link_failures_and_replaced_originals_are_rejected(self):
+    def test_copy_failures_and_replaced_originals_are_rejected(self):
         source, destination = self.old / 'package.tar.gz', self.out / 'package.tar.gz'
         source.write_bytes(b'archive')
-        with patch.object(os, 'link', side_effect=PermissionError(errno.EACCES, 'denied')):
+        with patch('shutil.copyfileobj', side_effect=PermissionError(errno.EACCES, 'denied')):
             with self.assertRaises(PermissionError):
                 tools['stage_archive'](source, destination, sha(b'archive'))
         self.assertFalse(destination.exists())
-        link = os.link
 
-        def replace(original, staged, **kwargs):
-            original.rename(original.with_suffix('.saved'))
-            original.write_bytes(b'archive')
-            link(original, staged, **kwargs)
+        def replace(original, staged, length):
+            source.rename(source.with_suffix('.saved'))
+            source.write_bytes(b'archive')
+            staged.write(original.read(length))
 
-        with patch.object(os, 'link', side_effect=replace):
+        with patch('shutil.copyfileobj', side_effect=replace):
             with self.assertRaisesRegex(ValueError, 'archive replaced'):
                 tools['stage_archive'](source, destination, sha(b'archive'))
+        self.assertFalse(destination.exists())
 
     def test_damaged_pinned_bytes(self):
         for path in (self.path, self.old / 'verified.json', self.old / 'source.tar.gz'):

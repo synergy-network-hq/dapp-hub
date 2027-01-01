@@ -5,7 +5,6 @@ publisher receipt. Its exact result and selected bootstrap are pinned by the
 release builder. The target replays APQE verification before installing bytes.
 """
 import argparse
-import errno
 import gzip
 import hashlib
 import io
@@ -251,23 +250,20 @@ def retain_installed(args, out, catalog, verified):
     return archive
 
 
-
 def stage_archive(source, destination, expected):
-    """Reuse the exact archive in the fresh, unpublished assembly directory."""
+    """Copy into the private assembly before the full catalog is published atomically."""
     with regular(source).open('rb') as original:
         opened = os.fstat(original.fileno())
+        # Even on the same volume the two catalogs must own independent bytes.
+        staged = destination.open('xb')
         try:
-            os.link(source, destination, follow_symlinks=False)
-        except OSError as exc:
-            if exc.errno != errno.EXDEV:
-                raise
-            # The previous catalog can live on a different release volume.
-            with destination.open('xb') as staged:
+            with staged:
                 shutil.copyfileobj(original, staged, length=1024**2)
-        else:
-            require(os.path.samestat(opened, destination.lstat()), 'Previous software archive replaced')
-        require(digest_file(destination) == expected, 'Previous software archive changed')
-        require(os.path.samestat(opened, regular(source).stat()), 'Previous software archive replaced')
+            require(digest_file(destination) == expected, 'Previous software archive changed')
+            require(os.path.samestat(opened, regular(source).stat()), 'Previous software archive replaced')
+        except BaseException:
+            destination.unlink(missing_ok=True)
+            raise
 
 
 def assemble(args, out):
