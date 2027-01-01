@@ -54,6 +54,25 @@ test('A signed installer is a review, and a lost reply cannot reset an accepted 
  const next=await readProgress(offered,context(pending));
  assert.equal(next.offer.requestSha256,sha(json));
 });
+test('A slow installation stays on the original job until the authenticated role is ready',async()=>{
+ const ready=await readProgress(inactive,context());
+ const running={active:true,status:'RUNNING',stage:'installation',request_id:request,
+  selected_owner:ownerRef(owner),evidence_refs:[],condition_code:'PROVISIONING',chain_id:'9969'};
+ const installing=await readProgress(running,{...context(ready),started:true});
+ assert.equal(installing.review_sha256,undefined);
+ const identity=await readProgress({...running,stage:'identity'},context(installing));
+ const complete=await readProgress(offered,context(identity));
+ assert.deepEqual(complete.offer,(await readProgress(offered,{...context(ready),started:true})).offer);
+ await rejected({...running,review_sha256:pin},installing);
+ await rejected({...running,request_id:'42'.repeat(16)},installing);
+ await rejected({...running,validator_id:validator},installing);
+ await rejected({...running,observed_generation:'0',submission_started:false},installing);
+ await rejected(running,complete);
+ const resume=await readProgress({...running,status:'OUTCOME_UNKNOWN',condition_code:'RECONCILE_REQUEST',
+  review_sha256:pin},context(installing));
+ assert.equal(resume.request_id,request);
+ assert.equal(resume.review_sha256,pin);
+});
 test('Offline identity needs no owner. A pending owner may resolve only to the selected account',async()=>{
  const identity=await readProgress(active,{profile,owner:null});
  const pending=await readProgress({...active,stage:'registration',condition_code:'OWNER_PROOF_PENDING',

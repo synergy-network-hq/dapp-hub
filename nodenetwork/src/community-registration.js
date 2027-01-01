@@ -70,7 +70,11 @@ export async function readProgress(value,{profile,owner,prior,started=false}){
   if(account.text!==owner)throw Error('OWNER_CHANGED');
  }
  const localOnly=value.observed_generation===undefined;
- if(localOnly){
+ if(value.condition_code==='PROVISIONING'){
+  expect(localOnly&&value.status==='RUNNING'&&['installation','identity'].includes(value.stage)
+   &&!resolved&&value.validator_id===undefined&&value.operation_id===undefined
+   &&value.review_sha256===undefined&&value.submission_started===undefined&&value.evidence_refs.length===0);
+ }else if(localOnly){
   expect(value.status==='OUTCOME_UNKNOWN'&&['RECONCILE_REQUEST','DELIVERY_UNKNOWN'].includes(value.condition_code)
    &&!resolved&&!value.validator_id&&!value.operation_id&&!value.submission_started);
  }else{

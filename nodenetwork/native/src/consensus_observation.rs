@@ -64,8 +64,8 @@ fn project(v:&Value,context:&Value,operation:&str,selector:&Value)->Result<Value
 }
 async fn observe(target:&Target,operator:&str,control:&Path,known:Option<&Path>,context:&Value,operation:&str,value:&Value)->Result<Value,String>{
  let script=format!("__name__='consensus_observation'\n{BOOTSTRAP}\n{HELPER}\ntry:\n raw=sys.stdin.buffer.read(65537);require(len(raw)<=65536,'Input bound');result=consensus_observation(json.loads(raw));print(json.dumps(result,separators=(',',':')))\nexcept Exception:\n print('{{\"error\":\"consensus_observation_refused\"}}')\n");
- let encoded=node_bootstrap::bootstrap_script(&script)?;
- let quoted=format!("'{}'",encoded.replace('\'',"'\\''"));
+ let encoded=node_bootstrap::bootstrap_frame(&script)?;
+ let quoted=format!("'{}'",encoded.command.replace('\'',"'\\''"));
  let remote=format!("/usr/bin/sudo -n /usr/bin/python3 -I -B -c {quoted}");
  let _serial=node_controller::SERIAL.lock().await;
  node_controller::close_connection_checked(target,control,"synergy-nodenetwork").await?;node_controller::close_connection_checked(target,control,operator).await?;
@@ -73,7 +73,7 @@ async fn observe(target:&Target,operator:&str,control:&Path,known:Option<&Path>,
  command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
  let mut child=command.spawn().map_err(|_|"Consensus observation transport unavailable")?;
  let task=async{
-  let mut input=child.stdin.take().ok_or("Observation input unavailable")?;input.write_all(&serde_json::to_vec(&json!({"context":context,"query":{"operation":operation,"value":value}})).map_err(|_|"Observation input invalid")?).await.map_err(|_|"Observation input interrupted")?;input.shutdown().await.map_err(|_|"Observation input interrupted")?;drop(input);
+  let mut input=child.stdin.take().ok_or("Observation input unavailable")?;encoded.write_prefix(&mut input).await?;input.write_all(&serde_json::to_vec(&json!({"context":context,"query":{"operation":operation,"value":value}})).map_err(|_|"Observation input invalid")?).await.map_err(|_|"Observation input interrupted")?;input.shutdown().await.map_err(|_|"Observation input interrupted")?;drop(input);
   let mut bytes=Vec::new();child.stdout.take().ok_or("Observation output unavailable")?.take(6*1024*1024+1).read_to_end(&mut bytes).await.map_err(|_|"Observation output interrupted")?;
   if bytes.len()>6*1024*1024||!child.wait().await.map_err(|_|"Observation exit unavailable")?.success(){return Err("Bounded consensus observation unavailable".to_string())}
   let v:Value=serde_json::from_slice(&bytes).map_err(|_|"Consensus observation response invalid")?;project(&v,context,operation,value)

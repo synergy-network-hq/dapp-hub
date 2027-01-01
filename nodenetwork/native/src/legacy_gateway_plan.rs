@@ -108,11 +108,12 @@ async fn exchange(target:&Target,operator:&str,control:&Path,mode:LegacyMode<'_>
         (node_bootstrap::legacy_canary_root_command(reviewed.is_some())?, REMOVAL_REFUSED)
     }
  };
- let mut cmd=node_controller::remote_command_with_identity(target,control,operator,&command,Some(&known_hosts),Some(&identity))?;
+ let mut cmd=node_controller::remote_command_with_identity(target,control,operator,&command.command,Some(&known_hosts),Some(&identity))?;
  cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
  let mut child=cmd.spawn().map_err(|_|refused)?;
  let result=async{
   let mut input=child.stdin.take().ok_or(refused)?;
+  command.write_prefix(&mut input).await.map_err(|_|refused)?;
   input.write_all(&serde_json::to_vec(&wire).map_err(|_|refused)?).await.map_err(|_|refused)?;input.shutdown().await.map_err(|_|refused)?;drop(input);
   let mut bytes=Vec::new();child.stdout.take().ok_or(refused)?.take(16385).read_to_end(&mut bytes).await.map_err(|_|refused)?;
   if bytes.len()>16384||!child.wait().await.map_err(|_|refused)?.success(){return Err(refused.into())}
@@ -283,7 +284,7 @@ pub(super) async fn retire_root(window: &tauri::WebviewWindow, target: &Target, 
  fn rehash(v:&mut Value){v["plan_sha256"]=json!(format!("{:x}",Sha256::digest(serde_json::to_vec(&commitment(v)).unwrap())))}
  #[test]fn legacy_gateway_plan_closed_and_never_authorizes_retirement(){let(r,w)=fixture();assert!(decode(&r,&w).is_ok());assert_eq!(r["result"]["plan_sha256"],"1f3ae46cd9aaf5be6f1ed6900586b0c7c57195f1e4353971d1841f243a712798");let mut inactive=r.clone();inactive["result"]["legacy"]["canary_active"]=json!(false);rehash(&mut inactive["result"]);assert!(decode(&inactive,&w).is_ok());for key in ["mutation_performed","removal_authorized","automatic_retry"]{let mut b=r.clone();b["result"][key]=json!(true);assert!(decode(&b,&w).is_err())}for key in ["challenge","machine_id_sha256","plan_sha256"]{let mut b=r.clone();b["result"][key]=json!("b".repeat(64));assert!(decode(&b,&w).is_err())}let mut b=r.clone();b["result"]["private"]=json!("secret");assert!(decode(&b,&w).is_err());let mut b=r.clone();b["result"]["blockers"]=json!([]);rehash(&mut b["result"]);assert!(decode(&b,&w).is_err());let mut b=r;b["result"]["preserved"]["rpc_listener_owned"]=json!(false);rehash(&mut b["result"]);assert!(decode(&b,&w).is_err());}
  #[test]fn legacy_gateway_plan_rejects_foreign_target_and_mutated_public_scope(){let(r,w)=fixture();for path in ["preserved","metrics","legacy"]{let mut b=r.clone();b["result"][path]["extra"]=json!("private");rehash(&mut b["result"]);assert!(decode(&b,&w).is_err())}let mut b=r.clone();b["result"]["target"]["host"]=json!("other.invalid");rehash(&mut b["result"]);assert!(decode(&b,&w).is_err());let target=Target{kind:"remote".into(),host:Some("167.86.83.83".into()),port:Some(22),root:"/opt/synergy".into(),guest:None};assert!(target_scope(&target,"root").is_ok());assert!(target_scope(&target,"admin").is_err());let mut foreign=target;foreign.host=Some("other.invalid".into());assert!(target_scope(&foreign,"root").is_err());}
- #[test]fn legacy_gateway_plan_command_is_fixed_and_bounded(){let command=node_bootstrap::gateway_handoff_command().unwrap();assert!(command.starts_with("/usr/bin/sudo -n /usr/bin/python3 -I -B -c "));assert!(command.ends_with(" --legacy-canary-retirement-plan"));assert!(command.len()<96*1024+1024);assert!(!command.contains("167.86.83.83"));}
+ #[test]fn legacy_gateway_plan_command_is_fixed_and_bounded(){let request=node_bootstrap::gateway_handoff_command().unwrap();assert!(!request.prefix.is_empty());let command=request.command;assert!(command.starts_with("/usr/bin/sudo -n /usr/bin/python3 -I -B -c "));assert!(command.ends_with(" --legacy-canary-retirement-plan"));assert!(command.len()<96*1024+1024);assert!(!command.contains("167.86.83.83"));}
 
  fn retirement_fixture()->(Value,Value){
   let(mut r,w)=fixture();let v=&mut r["result"];v["schema"]=json!("nodenetwork-legacy-canary-retirement-plan-v1");
@@ -326,9 +327,9 @@ pub(super) async fn retire_root(window: &tauri::WebviewWindow, target: &Target, 
          wrong[key] = value;
          assert!(decode_quiescence(&wrap(wrong), &wire).is_err());
      }
-     for (operation, mutation) in [("legacy_gateway_service_status", false), ("legacy_gateway_service_stop", true), ("legacy_gateway_root_retire", true)] {
+     for operation in ["legacy_gateway_service_status", "legacy_gateway_service_stop", "legacy_gateway_root_retire"] {
          let mut request = node_controller::Request { version: 1, operation: operation.into(), parameters: json!({}) };
-         assert_eq!(request.validate(), Ok(mutation));
+         assert_eq!(request.validate().unwrap_err(), "Internal Gateway/Sentry management is outside user NodeNetwork");
          request.parameters = json!({"unit":"synergy-chain1266-role@rpc-gateway.service"});
          assert!(request.validate().is_err());
      }

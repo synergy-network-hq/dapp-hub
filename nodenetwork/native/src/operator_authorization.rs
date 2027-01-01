@@ -167,9 +167,10 @@ pub async fn execute(target:Target,operator:String,prepared:Prepared,control:&Pa
   globals
  }else{continuation};
  let script=format!("NATIVE_AUTHENTICATED_AUTHORIZATION_SHA256=\"{}\"\n{continuation}{BOOTSTRAP}",prepared.sha256);
- let script=node_bootstrap::bootstrap_script(&script)?;
- let frame=authorization_frame(action,prepared.continuation.is_some(),&prepared.document,&target,&script)?;
- let command_script=frame.as_ref().map(|value|value.stub.as_str()).unwrap_or(&script);
+ let bootstrap=node_bootstrap::bootstrap_frame(&script)?;
+ let script=&bootstrap.command;
+ let frame=authorization_frame(action,prepared.continuation.is_some(),&prepared.document,&target,script)?;
+ let command_script=frame.as_ref().map(|value|value.stub.as_str()).unwrap_or(script);
  let mut c=if target.kind=="local"{
   if !cfg!(all(target_os="linux",target_arch="x86_64")){return Err("Local authorization requires Linux x86_64".into());}
   let mut c=tokio::process::Command::new("/usr/bin/sudo");c.args(["-n","/usr/bin/python3","-I","-B","-c",command_script,action]);c
@@ -180,7 +181,7 @@ pub async fn execute(target:Target,operator:String,prepared:Prepared,control:&Pa
  let mut child=c.spawn().map_err(|_|"Cannot start authenticated authorization transport")?;
  let mut input=child.stdin.take().ok_or("Authorization input unavailable")?;let output=child.stdout.take().ok_or("Authorization output unavailable")?;
  let result=tokio::time::timeout(Duration::from_secs(120),async{
-  let send=async{if let Some(frame)=&frame{input.write_all(&frame.prefix).await.map_err(|_|"Authorization loader frame interrupted")?;}input.write_all(&prepared.wire).await.map_err(|_|"Authorization transport interrupted")?;drop(input);Ok::<_,&str>(())};
+  let send=async{if let Some(frame)=&frame{input.write_all(&frame.prefix).await.map_err(|_|"Authorization loader frame interrupted")?;}bootstrap.write_prefix(&mut input).await?;input.write_all(&prepared.wire).await.map_err(|_|"Authorization transport interrupted")?;drop(input);Ok::<_,&str>(())};
   let receive=async{let mut bytes=Vec::new();output.take(65537).read_to_end(&mut bytes).await.map_err(|_|"Authorization response unavailable")?;if bytes.len()>65536{return Err("Authorization response exceeds bound");}Ok(bytes)};
   let (_,bytes)=tokio::try_join!(send,receive)?;
   let status=child.wait().await.map_err(|_|"Authorization process outcome unknown")?;if !status.success(){return Err("Authorization transport failed; inspect target before any further operation");}
@@ -465,16 +466,21 @@ pub(super) fn transport_continuation(mut doc:Value,target:&Target,initial:&str,p
  fn document(operation:&str,name:&str)->String{json!({"profile":PROFILE,"node_name":name,"artifacts":{},"requests":[{"operation":operation,"request_sha256":"a".repeat(64)}]}).to_string()}
  fn run(frame:&AuthorizationFrame,bytes:&[u8])->std::process::Output{
   let mut child=std::process::Command::new("/usr/bin/python3").args(["-I","-B","-c",&frame.stub,"--stage-engineering-authorization"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-  child.stdin.take().unwrap().write_all(bytes).unwrap();child.wait_with_output().unwrap()
+  if let Err(e)=child.stdin.take().unwrap().write_all(bytes){assert_eq!(e.kind(),std::io::ErrorKind::BrokenPipe)}
+  child.wait_with_output().unwrap()
  }
  #[test]fn real_python_frame_preserves_exact_wire_and_refuses_tamper_short_and_limits(){
   let wire=br#"{"authorization":"fixed-public-test","artifacts":{}}"#;
   let suffix=format!("\nimport base64\nassert sys.argv[1:]==['--stage-engineering-authorization']\n_wire=sys.stdin.buffer.read(4097)\nassert _wire==base64.b64decode('{}')\nprint('exact-wire-preserved')\n",STANDARD.encode(wire));
-  let loader=node_bootstrap::bootstrap_script(&format!("__name__='fixture'\n{BOOTSTRAP}{suffix}")).unwrap();assert!(loader.len()>65536&&loader.len()<=AUTHORIZATION_LOADER_LIMIT);
+  let bootstrap=node_bootstrap::bootstrap_frame(&format!("__name__='fixture'\n{BOOTSTRAP}{suffix}")).unwrap();let loader=bootstrap.command;
+  assert!(bootstrap.prefix.len()>AUTHORIZATION_LOADER_LIMIT);
+  assert!(loader.len()<=AUTHORIZATION_LOADER_LIMIT);
   let frame=authorization_frame("--stage-engineering-authorization",true,&document("upgrade","validator-04"),&target(),&loader).unwrap().unwrap();
   let args=["/usr/bin/python3","-I","-B","-c",frame.stub.as_str(),"--stage-engineering-authorization"];let count=args.iter().map(|v|v.len()+1).sum::<usize>();assert!(count<65536);assert!(!frame.stub.contains(&loader));
-  let body=[frame.prefix.as_slice(),wire.as_slice()].concat();let output=run(&frame,&body);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));assert_eq!(output.stdout,b"exact-wire-preserved\n");
+  let body=[frame.prefix.as_slice(),bootstrap.prefix.as_slice(),wire.as_slice()].concat();let output=run(&frame,&body);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));assert_eq!(output.stdout,b"exact-wire-preserved\n");
   let mut tampered=body.clone();tampered[0]^=1;let output=run(&frame,&tampered);assert!(!output.status.success()&&output.stdout.is_empty());
+  let mut changed=body.clone();changed[frame.prefix.len()]^=1;
+  let output=run(&frame,&changed);assert!(!output.status.success()&&output.stdout.is_empty());
   let output=run(&frame,&frame.prefix[..frame.prefix.len()-10]);assert!(!output.status.success()&&output.stdout.is_empty());
   for count in [0,AUTHORIZATION_LOADER_LIMIT+1]{let bad=AuthorizationFrame{stub:frame.stub.replacen(&format!("_n={}",frame.prefix.len()),&format!("_n={count}"),1),prefix:Vec::new()};let output=run(&bad,b"");assert!(!output.status.success()&&output.stdout.is_empty());}
   assert!(authorization_frame("--stage-engineering-authorization",true,&document("upgrade","validator-04"),&target(),"").is_err());
@@ -494,14 +500,21 @@ pub(super) fn transport_continuation(mut doc:Value,target:&Target,initial:&str,p
  use super::*;
  #[test]fn renewal_private_input_and_public_binding_have_only_their_existing_exact_limits_and_operations(){
   let t=Target{kind:"remote".into(),host:Some("127.0.0.1".into()),port:Some(22),root:"/opt/synergy".into(),guest:None};let mut doc=json!({"version":1,"profile":PROFILE,"target":{"kind":"remote","host":"127.0.0.1","port":22,"root":"/opt/synergy","host_key":format!("127.0.0.1 ssh-ed25519 {}",STANDARD.encode([b"\0\0\0\x0bssh-ed25519\0\0\0\x20".as_slice(),&[0u8;32]].concat())),"machine_id_sha256":null},"release_id":"fixture","manifest_sha256":"a".repeat(64),"network_id":"fixture","chain_id":99999,"node_name":"validator-test","sequence":2,"expires_at":1,"artifacts":{},"requests":[],"genesis_pins":null});let now=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();doc["sequence"]=json!(2);doc["expires_at"]=json!(now+60);
-  let initial=option_env!("SYNERGY_NODENETWORK_QUALIFICATION_AUTHORIZATION_SHA256").or_else(||option_env!("SYNERGY_NODENETWORK_QUALIFICATION_AUTHORIZATION_SHA256S").and_then(|v|v.split(',').next())).unwrap();
+  let configured=option_env!("SYNERGY_NODENETWORK_QUALIFICATION_AUTHORIZATION_SHA256").or_else(||option_env!("SYNERGY_NODENETWORK_QUALIFICATION_AUTHORIZATION_SHA256S").and_then(|v|v.split(',').next()));
+  let unapproved=digest(doc.to_string().as_bytes());
+  let initial=configured.unwrap_or(&unapproved);
   for(name,operation)in[("vpn-reauthorization.json","vpn_reauthorize"),("vpn-reauthorization-binding.json","vpn_reauthorize_bind")]{
    assert_eq!(limit(name),Some(16384));let mut current=doc.clone();current["requests"]=json!([{"operation":operation,"request_sha256":"c".repeat(64)}]);
    let artifact=||NativeVpnArtifact{name,bytes:b"fixed-native-input",ca:None,provider:None};
-   assert!(vpn_continuation(current.clone(),&t,ContinuationOrigin::Compiled(initial),&"b".repeat(64),&"d".repeat(64),artifact()).is_ok());
-   current["requests"][0]["operation"]=json!("stop");assert!(vpn_continuation(current,&t,ContinuationOrigin::Compiled(initial),&"b".repeat(64),&"d".repeat(64),artifact()).is_err());
+   let prepared=vpn_continuation(current.clone(),&t,ContinuationOrigin::Compiled(initial),&"b".repeat(64),&"d".repeat(64),artifact());
+   if configured.is_some() && cfg!(debug_assertions) {
+    assert!(prepared.is_ok());
+   }else{
+    assert_eq!(prepared.err().as_deref(),Some("Unapproved continuation origin"));
+   }
+   current["requests"][0]["operation"]=json!("stop");assert_eq!(vpn_continuation(current,&t,ContinuationOrigin::Compiled(initial),&"b".repeat(64),&"d".repeat(64),artifact()).err().as_deref(),Some("VPN artifact and exact request differ"));
    let mut current=doc.clone();current["requests"]=json!([{"operation":operation,"request_sha256":"c".repeat(64)}]);
-   for bytes in [Vec::new(),vec![b'x';16385]]{assert!(vpn_continuation(current.clone(),&t,ContinuationOrigin::Compiled(initial),&"b".repeat(64),&"d".repeat(64),NativeVpnArtifact{name,bytes:&bytes,ca:None,provider:None}).is_err());}
+   for bytes in [Vec::new(),vec![b'x';16385]]{assert_eq!(vpn_continuation(current.clone(),&t,ContinuationOrigin::Compiled(initial),&"b".repeat(64),&"d".repeat(64),NativeVpnArtifact{name,bytes:&bytes,ca:None,provider:None}).err().as_deref(),Some("Invalid native VPN continuation input"));}
   }
   assert_eq!(limit("vpn-reauthorization-other.json"),None);
  }

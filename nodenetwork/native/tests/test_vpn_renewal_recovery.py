@@ -3,12 +3,13 @@ import base64
 from copy import deepcopy
 import importlib.util
 from pathlib import Path
+import os
 import tempfile
 import types
 import unittest
 from unittest.mock import patch
 
-CORE = Path('/Volumes/PortableSSD/02-Synergy-Network/01-Core-Protocol/node-platform/tools/linux-node/vpn_authorization.py')
+CORE = Path(os.environ.get('SYNERGY_NODE_ENGINE_ROOT', '/Volumes/PortableSSD/02-Synergy-Network/10-Consensus/20-Repositories/testnet-9969/01-Core-Protocol/node-platform/tools/linux-node')) / 'vpn_authorization.py'
 SOURCE = Path(__file__).resolve().parents[1] / 'src/vpn_renewal_recovery.py'
 spec = importlib.util.spec_from_file_location('canonical_provider_fixture', CORE)
 v = importlib.util.module_from_spec(spec)
