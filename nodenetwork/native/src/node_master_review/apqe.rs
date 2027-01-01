@@ -1,5 +1,6 @@
-//! Local consistency checks for the pinned portable APQE package candidate.
+//! Local consistency checks for the selected portable APQE package.
 use super::safe_member;
+use crate::node_network::provider_qualification_matches;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -12,6 +13,8 @@ const LIBRARY_COUNT: usize = 8;
 #[derive(Deserialize)]
 struct ProviderReport {
     validation: bool,
+    production_qualified: Option<bool>,
+    native_execution_qualified: Option<bool>,
     backend_policy: BackendPolicy,
     required_variant_count: usize,
     artifacts: Vec<Library>,
@@ -32,12 +35,10 @@ fn verify<'a>(manifest: &'a Value, report: Option<&[u8]>) -> Result<&'a str, &'s
     let declaration = manifest["apqe_provider"]
         .as_object()
         .ok_or("declaration_missing")?;
+    let production_qualified = declaration.get("production_qualified")
+        .and_then(Value::as_bool).ok_or("declaration_invalid")?;
     if declaration.get("report_path").and_then(Value::as_str) != Some(REPORT_PATH)
         || declaration.get("profile").and_then(Value::as_str) != Some("PQ-VSESSION-01-candidate-v1")
-        || declaration
-            .get("production_qualified")
-            .and_then(Value::as_bool)
-            != Some(false)
     {
         return Err("declaration_invalid");
     }
@@ -56,6 +57,8 @@ fn verify<'a>(manifest: &'a Value, report: Option<&[u8]>) -> Result<&'a str, &'s
         || report.backend_policy.selected_backend != "portable"
         || report.required_variant_count != LIBRARY_COUNT
         || report.artifacts.len() != LIBRARY_COUNT
+        || !provider_qualification_matches(production_qualified, report.production_qualified,
+            report.native_execution_qualified)
     {
         return Err("report_invalid");
     }
@@ -77,9 +80,14 @@ fn verify<'a>(manifest: &'a Value, report: Option<&[u8]>) -> Result<&'a str, &'s
             return Err("libraries_mismatch");
         }
     }
+    let additional_apqe_members = [
+        "lib/apqe/r1-profile-catalog.cbor",
+        "lib/apqe/genesis-config.schema.json",
+        "lib/apqe/r1-execution-selection.cbor",
+    ];
     if inventory
         .keys()
-        .filter(|path| path.starts_with(PROVIDER_PREFIX))
+        .filter(|path| path.starts_with(PROVIDER_PREFIX) && !additional_apqe_members.contains(&path.as_str()))
         .count()
         != LIBRARY_COUNT + 1
     {

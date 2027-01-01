@@ -14,7 +14,7 @@ test('projects a matching or absent address without returning other validator me
  assert.equal(validatorActiveListing([{...row,address:first.toUpperCase()}], first).listed, true);
 });
 
-test('refuses malformed, duplicate, non-active, or oversized responses without inferring absence', () => {
+test('refuses malformed, duplicate or non-active responses without inferring absence', () => {
  for (const value of [null, {items:[row]}, Array(513).fill(row), [null], [row, {...row,address:first.toUpperCase()}],
   [{...row,address:first+'\n'}], [{...row,status:'Inactive'}], [{...row,address:'synw'+'a'.repeat(37)}],
  ]) assert.throws(()=>validatorActiveListing(value, first), /unsupported active validator list/);

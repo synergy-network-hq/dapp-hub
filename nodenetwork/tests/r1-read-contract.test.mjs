@@ -45,8 +45,6 @@ test('exact current envelope has no positional or legacy fallback',()=>{
  ])assert.throws(()=>r1PublicReadRequest(method,args,fixture(),'synthetic-read'));
 });
 test('full identifier case and exact block selectors survive request construction',()=>{
- const historical=formatNativeAddress('synw',new Uint8Array(48).fill(11));
- assert.throws(()=>r1PublicReadRequest('synergy_getAccount',{address:historical},fixture(),'read'),/Unsupported R1 public read contract/);
  const address='synw5AEDA56215b167893e80B4fE645BA6d5Bab767DE',tx=encodeTransactionIdentifier(new Uint8Array(48).fill(7));
  assert.equal(r1PublicReadRequest('synergy_getAccount',{address},fixture(),'read').args.address,address);
  assert.equal(r1PublicReadRequest('synergy_getTransaction',{transaction_id:tx},fixture(),'read').args.transaction_id,tx);
@@ -54,9 +52,38 @@ test('full identifier case and exact block selectors survive request constructio
  assert.deepEqual(r1PublicReadRequest('synergy_getBlock',{block_commitment:fixture().genesis_commitment},fixture(),'read').args.block_commitment,fixture().genesis_commitment);
 });
 
-test('9969 current metadata selects Genesis3 while retired revisions are rejected',()=>{
+test('compact Vault and account reads preserve checksum and height, excluding historical and wrong-role inputs',()=>{
+ const network=fixture();
+ network.chain_id='9969';
+ network.genesis_commitment.profile.revision=7;
+ const body='5AEDA56215b167893e80B4fE645BA6d5Bab767DE';
+ const read=(method,address)=>r1PublicReadRequest(method,{address,at_height:'9007199254740993'},network,'account');
+ for (const prefix of ['synw','syns','syna','synm','synu','synq']) {
+  const address=prefix+body;
+  for (const method of ['synergy_getBalance','synergy_getAccount']) {
+   assert.deepEqual(read(method,address).args,{address,at_height:'9007199254740993'});
+  }
+  for (const method of ['synergy_getAccountNonce','synergy_getNonce']) {
+   if(prefix==='synq') assert.throws(()=>read(method,address));
+   else assert.equal(read(method,address).args.address,address);
+  }
+ }
+ for(const bad of ['synm'+body.toLowerCase(),'synv1'+body,'synb1'+body,'synm'+body+'\n',
+  formatNativeAddress('synm',new Uint8Array(48).fill(11))]){
+  assert.throws(()=>read('synergy_getAccount',bad));
+ }
+});
+
+test('9969 reads preserve the exact authenticated revision including the historical coordinate',()=>{
  const selected=fixture();selected.chain_id='9969';selected.genesis_commitment.profile.revision=3;
- assert.equal(r1NetworkCoordinate(selected).genesis_commitment.profile.revision,3);
- for(const revision of [1,2]){const wrong=structuredClone(selected);wrong.genesis_commitment.profile.revision=revision;assert.throws(()=>r1NetworkCoordinate(wrong));}
+ for (const revision of [3,4,7]) {
+  const network=structuredClone(selected);network.genesis_commitment.profile.revision=revision;
+  const request=r1PublicReadRequest('synergy_getReadiness',{},network,'readiness');
+  assert.equal(request.network.genesis_commitment.profile.revision,revision);
+  assert.equal(sameR1NetworkCoordinate(request.network,selected),revision===3);
+  const alternate=structuredClone(network);alternate.chain_id='1266';
+  assert.throws(()=>r1NetworkCoordinate(alternate));
+ }
+ for(const revision of [1,2,5,6,8]){const wrong=structuredClone(selected);wrong.genesis_commitment.profile.revision=revision;assert.throws(()=>r1NetworkCoordinate(wrong));}
  assert.equal(r1NetworkCoordinate(fixture()).genesis_commitment.profile.revision,1);
 });

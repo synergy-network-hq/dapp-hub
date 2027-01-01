@@ -24,8 +24,8 @@ struct ArtifactHashes {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Artifacts {
-    abi: serde_json::Value,
-    manifest: serde_json::Value,
+    abi: compiler::SynQAbiArtifact,
+    manifest: compiler::SynQManifestArtifact,
     bytecode_hex: String,
     solidity_compatibility: String,
     hashes: ArtifactHashes,
@@ -96,7 +96,8 @@ pub fn compile_synq(source: &str) -> JsValue {
         );
     }
 
-    let bytecode = match compiler::CodeGenerator::new().generate_stateful(&ast) {
+    // Match native AIVM compilation exactly. IR v2 carries no legacy program.
+    let bytecode = match compiler::StatefulSynQExecutable::new(ast.clone(), Vec::new()).encode() {
         Ok(bytecode) => bytecode,
         Err(message) => {
             return failure(vec![Diagnostic {
@@ -122,7 +123,17 @@ pub fn compile_synq(source: &str) -> JsValue {
         }
     };
 
-    let bundle = match compiler::ArtifactBundle::generate(source, &ast, bytecode) {
+    // QaceProgram::load reconstructs this exact policy and checks the bytes.
+    // Select it at compilation so the hashes cover the real manifest and ABI.
+    let target = compiler::ArtifactConfig {
+        bytecode_version: compiler::artifacts::SYNQ_BYTECODE_VERSION,
+        required_aivm_version: compiler::artifacts::SYNQ_REQUIRED_AIVM_VERSION.into(),
+        required_chain_id: 9969,
+        required_network_id: "synergy-testnet".into(),
+        required_signature_algorithm: compiler::artifacts::SYNQ_TESTNET_SIGNATURE_ALGORITHM.into(),
+        security_policy: "QACE-SYNQ-R1".into(),
+    };
+    let bundle = match compiler::ArtifactBundle::generate_with_config(source, &ast, bytecode, &target) {
         Ok(bundle) => bundle,
         Err(message) => {
             return failure(vec![Diagnostic {
@@ -135,15 +146,13 @@ pub fn compile_synq(source: &str) -> JsValue {
         }
     };
 
-    let abi = serde_json::to_value(&bundle.abi).expect("ABI must serialize");
-    let manifest = serde_json::to_value(&bundle.manifest).expect("manifest must serialize");
     let response = CompileResponse {
         ok: true,
         compiler_version: compiler_version(),
         diagnostics: Vec::new(),
         artifacts: Some(Artifacts {
-            abi,
-            manifest,
+            abi: bundle.abi,
+            manifest: bundle.manifest,
             bytecode_hex: hex::encode(&bundle.bytecode),
             solidity_compatibility,
             hashes: ArtifactHashes {

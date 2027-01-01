@@ -1,7 +1,7 @@
 import {nodeNetworkTarget} from './nodeNetwork.js';
 
 export const targetSelectionKey = 'portal-native-v1:nodeNetworkTarget';
-const targetFields = new Set(['kind', 'host', 'port', 'root', 'guest']);
+const targetFields = new Set(['kind', 'host', 'port', 'root', 'guest', 'roleAccount']);
 const unsupported = 'Saved target settings are unreadable or unsupported. The original record is retained.';
 
 export class TargetSelectionChanged extends Error {
@@ -55,5 +55,5 @@ export function saveTargetSelection(draft, expectedRaw, storage) {
 }
 
 export function targetSelectionDraft(target) {
- return {kind: target?.kind ?? 'monitor', host: target?.host ?? '', port: String(target?.port ?? 22), ...(target?.guest ? {guest: {...target.guest}} : {})};
+ return {kind: target?.kind ?? 'monitor', host: target?.host ?? '', port: String(target?.port ?? 22), ...(target?.roleAccount ? {roleAccount:target.roleAccount} : {}), ...(target?.guest ? {guest: {...target.guest}} : {})};
 }

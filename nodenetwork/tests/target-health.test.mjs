@@ -1,6 +1,6 @@
 import {strict as assert} from 'node:assert';
 import test from 'node:test';
-import {nodeServiceActionObservation,nodeServiceRegistrationObservation,targetHealthObservation} from '../src/target-health.js';
+import {nodeServiceActionObservation,nodeServiceRegistrationObservation,targetHealthObservation,validatorUpdateObservation} from '../src/target-health.js';
 import {installedControllerMutation,targetControllerObservation} from '../src/target-observation.js';
 import {validatorStartupBlocker,vpnStatusObservation} from '../src/vpn-status.js';
 
@@ -89,4 +89,40 @@ test('service health never adopts a roster-five online-four quorum or candidate 
   assert.throws(()=>targetHealthObservation({...health,services:[{...network,...claims}]}),/unsupported service health evidence/);
  // An empty observation remains an empty service list, never a zero-member roster.
  assert.deepEqual(targetHealthObservation({schema_version:1,services:[]}),[]);
+});
+
+const validator = 'synv1ABaBaBaBABabABabAbAbABAbABabababaBaBABaB';
+const selected = {chainId:9969, nic:'a'.repeat(128), genesisHash:'b'.repeat(96)};
+const component = {component:'PoSy', installed:'1.0.9', latest:'1.0.10', remaining_seconds:86400, stop_required:false};
+function alertView(changes = {}) {
+ return {...report, software_releases:{
+  chain_id:9969, nic:selected.nic, genesis:selected.genesisHash, validator_address:validator,
+  stopped:null, components:[component], ...changes,
+ }};
+}
+
+test('only the current selected incarnation accepts the native private update projection', () => {
+ assert.equal(validatorUpdateObservation(report, selected), null);
+ assert.deepEqual(targetHealthObservation(alertView()), report.services);
+ assert.deepEqual(validatorUpdateObservation(alertView(), selected), {validator, stopped:null, components:[
+  {component:'PoSy', installed:'1.0.9', latest:'1.0.10', seconds:86400, expired:false},
+ ]});
+ for (const bad of [{chain_id:1266},{genesis:'c'.repeat(96)},{nic:'c'.repeat(128)},
+  {owner_wallet:'private'}, {validator_address:validator.toLowerCase()},
+  {components:[]}, {components:[component,component]}, {stopped:true},
+  ...[{component:'Unrecognized'}, {remaining_seconds:86401}, {remaining_seconds:0}, {stop_required:true},
+   {latest:'1.0.2'}, {latest:'1.0.09'}, {latest:'1.0.4294967296'}].map(invalid=>({components:[{...component,...invalid}]}))]) {
+  assert.throws(()=>validatorUpdateObservation(alertView(bad), selected));
+ }
+});
+
+test('time uncertainty is separate from an expired update and a confirmed stop', () => {
+ const view=alertView({components:[{...component, remaining_seconds:null}]});
+ assert.equal(validatorUpdateObservation(view,selected).components[0].seconds,null);
+ const expired=alertView({components:[{...component,remaining_seconds:0,stop_required:true}]});
+ expired.services=null;
+ assert.equal(validatorUpdateObservation(expired,selected).stopped,null);
+ expired.software_releases.stopped=true;
+ assert.equal(validatorUpdateObservation(expired,selected).stopped,true);
+ assert.throws(()=>targetHealthObservation(expired), /did not report service health/);
 });

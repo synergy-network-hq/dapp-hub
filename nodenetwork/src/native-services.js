@@ -147,7 +147,22 @@ export async function exportNodeNetworkPublicArtifact(target,kind,expectedAddres
 // Survives controller component remounts; does not replace native grants or locks.
 let changePending=false;
 async function withNodeChange(task){if(changePending)throw Error('A NodeNetwork change is still pending. Wait for its result and inspect the target before repeating an uncertain operation.');changePending=true;try{return await task();}finally{changePending=false;}}
-const readOperations=new Set(['r1_identity_preview','r1_identity_status','r1_identity_proof_result','r1_identity_rebind_result','validator_admission_status','gateway_start_not_applied','sentry_status','sentry_install_preflight','sentry_commission_preflight','sentry_vpn_preflight','gateway_route_preflight','gateway_route_status','validator_ingress_preflight','validator_ingress_status','legacy_sentry_plan','chain1266_retirement_status','chain1266_relocation_records_status','chain1266_relocation_status','legacy_gateway_service_status','gateway_vpn_preflight','gateway_target_configuration','upgrade_native_preflight','operator_auth_status','gateway_admission_status','gateway_admission_export','gateway_admission_reconcile','gateway_admission_preflight','network_formation_status','authorization_status','target','inventory','health','install_preflight','identity_preflight','identity_status','formation_preflight','formation_status','formation_export','genesis_binding_preflight','upgrade_preflight','recovery_preflight','uninstall_preflight','vpn_status','vpn_stop_status','vpn_resume_status','boot_policy_status','vpn_diagnostics','diagnostics','genesis_stage_preflight']);
+export function communityNativeAvailable(){return isTauri();}
+export async function walletRegistrationStatus(target,requestSha256){
+ if(!isTauri())throw Error('Open Portal Desktop to review a validator.');
+ // The native bridge delivers the signed envelope directly to the controller.
+ const result=await withNodeChange(()=>invoke('portal_nodenetwork_wallet_approval',{target,requestSha256}));
+ if(result?.requestSha256!==requestSha256||!['wallet_review_not_started','wallet_review_interrupted','wallet_declined',
+  'wallet_review_requested','wallet_approved'].includes(result.status))throw Error('Unrecognized Wallet review.');
+ if(result.status==='wallet_approved'){
+  const reply=result.result;
+  if(reply?.version!==1||reply.ok!==true||!reply.result?.active)throw Error('Check the original registration status.');
+  return {status:result.status,progress:reply.result};
+ }
+ return {status:result.status};
+}
+
+const readOperations=new Set(['provision.status','readiness.inspect','r1_identity_preview','r1_identity_status','r1_identity_proof_result','r1_identity_rebind_result','validator_admission_status','gateway_start_not_applied','sentry_status','sentry_install_preflight','sentry_commission_preflight','sentry_vpn_preflight','gateway_route_preflight','gateway_route_status','validator_ingress_preflight','validator_ingress_status','legacy_sentry_plan','chain1266_retirement_status','chain1266_relocation_records_status','chain1266_relocation_status','legacy_gateway_service_status','gateway_vpn_preflight','gateway_target_configuration','upgrade_native_preflight','operator_auth_status','gateway_admission_status','gateway_admission_export','gateway_admission_reconcile','gateway_admission_preflight','network_formation_status','authorization_status','target','inventory','health','install_preflight','identity_preflight','identity_status','formation_preflight','formation_status','formation_export','genesis_binding_preflight','upgrade_preflight','recovery_preflight','uninstall_preflight','vpn_status','vpn_stop_status','vpn_resume_status','boot_policy_status','vpn_diagnostics','diagnostics','genesis_stage_preflight']);
 
 
 export async function stageNodeNetworkSignedGenesis(target,expectedAddress){

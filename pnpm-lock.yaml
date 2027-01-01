@@ -64,6 +64,10 @@ importers:
       '@synergy-network/dapp-data-view':
         specifier: link:../shared/data-view
         version: link:../shared/data-view
+    devDependencies:
+      '@tauri-apps/api':
+        specifier: 2.13.0
+        version: 2.13.0
 
   registry:
     dependencies:
@@ -91,9 +95,6 @@ importers:
       '@synergy-network/dapp-spark':
         specifier: link:../spark
         version: link:../spark
-      '@synergy-network/dapp-wallet':
-        specifier: link:../wallet
-        version: link:../wallet
 
   relay:
     dependencies:
@@ -241,6 +242,9 @@ packages:
   '@synergy-network/apqe-presentation@git+https://github.com/synergy-network-hq/testnet-9969.git#cbd881c874ceecfc4b6271b868f788e9b34624bb&path:21-Aegis-Engine/synergy-address-engine/bindings/javascript':
     resolution: {commit: cbd881c874ceecfc4b6271b868f788e9b34624bb, path: 21-Aegis-Engine/synergy-address-engine/bindings/javascript, repo: https://github.com/synergy-network-hq/testnet-9969.git, type: git}
     version: 1.0.0
+
+  '@tauri-apps/api@2.13.0':
+    resolution: {integrity: sha512-O0uLpOZcFxbHMtkSv8sE6WNTuoUu4pOHtKQn0R6GPAFNJaOgaFa+LrR3emw1jRWA9ebVC8PZUS3Q2p881yFNrA==}
 
   '@types/react@19.3.0':
     resolution: {integrity: sha512-N0rFCuH9YoxG9/m61l9MfpJKfmLOVU0em7ipIz6TRgSSkvReLB9vL85GB+yr8Bs5leqpvg96JSwF4ZS1s4viQg==}
@@ -647,6 +651,8 @@ snapshots:
   '@synergy-network/apqe-presentation@git+https://github.com/synergy-network-hq/testnet-9969.git#cbd881c874ceecfc4b6271b868f788e9b34624bb&path:21-Aegis-Engine/synergy-address-engine/bindings/javascript':
     dependencies:
       '@noble/hashes': 1.8.0
+
+  '@tauri-apps/api@2.13.0': {}
 
   '@types/react@19.3.0':
     dependencies:

@@ -3,9 +3,12 @@ use super::node_controller::{self, Request, Target};
 use serde_json::{json,Value};
 use base64::{Engine,engine::general_purpose::STANDARD_NO_PAD};
 use sha2::{Digest,Sha256};
-use std::{collections::BTreeMap,fs,path::{Path,Component},process::Stdio,time::Duration};
+use std::{collections::BTreeMap,fs,path::Path,process::Stdio,time::Duration};
 use tokio::io::{AsyncReadExt,AsyncWriteExt};
 pub(super) const MAX_ARCHIVE:u64=256*1024*1024;
+pub(super) const INDEXER_ARCHIVE_LIMIT: u64 = 512*1024*1024;
+pub(super) const INDEXER_FILE_LIMIT: usize = 8192;
+const INDEXER_ARCHIVE_MEMBERS: usize = 16384;
 const BOOTSTRAP:&str=include_str!(concat!(env!("SYNERGY_NODE_ENGINE_ROOT"),"/bootstrap.py"));
 
 pub(super) fn matches_builtin_release(_release:&str,pin:&str)->bool{authenticate_release(pin).is_ok()}
@@ -60,9 +63,25 @@ fn public_archive_ssh(command:tokio::process::Command)->Result<tokio::process::C
     if let Some(directory)=source.get_current_dir(){compressed.current_dir(directory);}
     Ok(compressed)
 }
-pub(super) fn safe_member(name:&str)->bool {
-    !name.is_empty() && name.len()<=100 && name.is_ascii() && !name.contains('\\')
-        && Path::new(name).components().all(|c| matches!(c,Component::Normal(_)))
+fn ustar_name(name: &str) -> Option<(&str, &str)> {
+    if name.len() <= 100 {
+        return Some(("", name));
+    }
+    name.rmatch_indices('/').find_map(|(index, _)| {
+        let prefix = &name[..index];
+        let suffix = &name[index+1..];
+        (prefix.len() <= 155 && suffix.len() <= 100).then_some((prefix, suffix))
+    })
+}
+
+fn safe_ustar_member(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 255 && !name.contains(['\\', '\0'])
+        && name.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+        && ustar_name(name).is_some()
+}
+
+pub(super) fn safe_member(name: &str) -> bool {
+    name.len() <= 100 && name.is_ascii() && safe_ustar_member(name)
 }
 pub(super) fn declared_files(manifest: &Value) -> Result<BTreeMap<String, String>, String> {
     let files: BTreeMap<String, String> = serde_json::from_value(manifest["files"].clone())
@@ -198,20 +217,44 @@ pub(super) fn archive_limit(manifest:&Value)->Result<u64,String>{
  }
  if runtime>127{return Err("Guest runtime library inventory exceeds bound".into())}Ok(limit)
 }
-fn walk(root:&Path,at:&Path,members:&mut Vec<Member>,files:&BTreeMap<String,String>,total:&mut u64,archive_limit:u64)->Result<(),String>{
+struct ArchiveBounds {
+    bytes: u64,
+    members: usize,
+    extended_names: bool,
+}
+
+impl ArchiveBounds {
+    fn safe_name(&self, name: &str) -> bool {
+        if self.extended_names { safe_ustar_member(name) } else { safe_member(name) }
+    }
+}
+
+pub(super) fn contains_unified_indexer_payload(manifest: &Value, files: &serde_json::Map<String, Value>) -> bool {
+    manifest["deployment_role"].is_null()
+        && manifest["managed_guest_resources"].is_null()
+        && manifest["apqe_provider"]["production_qualified"] == true
+        && ["lib/atlas/runtime/bin/node", "lib/atlas/api/dist/src/index.js", "lib/atlas/indexer/dist/src/index.js"]
+            .iter().all(|name| files.contains_key(*name))
+}
+
+fn walk(root:&Path,at:&Path,members:&mut Vec<Member>,files:&BTreeMap<String,String>,total:&mut u64,bounds:&ArchiveBounds)->Result<(),String>{
     let mut children=fs::read_dir(at).map_err(|_|"Cannot inventory the master folder.")?.collect::<Result<Vec<_>,_>>().map_err(|_|"Cannot inventory the master folder.")?;
     children.sort_by_key(|e|e.file_name());
     for entry in children {
-        let path=entry.path();let name=path.strip_prefix(root).map_err(|_|"Master path escaped its root.")?.to_str().ok_or("Master member name is not UTF-8.")?.replace('\\',"/");
+        let path=entry.path();
+        let relative=path.strip_prefix(root).map_err(|_|"Master path escaped its root.")?;
+        let parts=relative.components().map(|part| part.as_os_str().to_str()).collect::<Option<Vec<_>>>()
+            .ok_or("Master member name is not UTF-8.")?;
+        let name=parts.join("/");
         if entry.file_name().to_string_lossy().starts_with("._"){continue;}
-        if !safe_member(&name)||members.len()>=8192{return Err("Unsafe or oversized master inventory.".into());}
+        if !bounds.safe_name(&name)||members.len()>=bounds.members{return Err("Unsafe or oversized master inventory.".into());}
         let metadata=fs::symlink_metadata(&path).map_err(|_|"Cannot inspect master member.")?;
-        if metadata.is_dir(){*total=total.checked_add(512).ok_or("Master archive exceeds its limit.")?;if *total>archive_limit{return Err("Master archive exceeds its authenticated limit.".into());}members.push(Member{name,size:0,directory:true,digest:None,file:None});walk(root,&path,members,files,total,archive_limit)?;}
+        if metadata.is_dir(){*total=total.checked_add(512).ok_or("Master archive exceeds its limit.")?;if *total>bounds.bytes{return Err("Master archive exceeds its authenticated limit.".into());}members.push(Member{name,size:0,directory:true,digest:None,file:None});walk(root,&path,members,files,total,bounds)?;}
         else if metadata.is_file(){
             #[cfg(unix)] {use std::os::unix::fs::MetadataExt;if metadata.nlink()!=1{return Err("Hard-linked master member refused.".into());}}
             if name!="package.json"&&!files.contains_key(&name){return Err("Master contains an undeclared file.".into());}
             let size=metadata.len();*total=total.checked_add(member_archive_bytes(size)?).ok_or("Master archive exceeds its limit.")?;
-            if *total>archive_limit{return Err("Master archive exceeds its authenticated limit.".into());}
+            if *total>bounds.bytes{return Err("Master archive exceeds its authenticated limit.".into());}
             members.push(Member{digest:files.get(&name).cloned(),name,size,directory:false,file:None});
         } else{return Err("Master symlinks and special files are forbidden.".into());}
     } Ok(())
@@ -234,11 +277,23 @@ fn prepare_master(root:&Path,parameters:&Value,operator_public_key:String,requir
     let manifest:Value=serde_json::from_slice(&raw).map_err(|_|"Invalid master manifest.")?;
     if parameters["manifest_sha256"]!=pin||parameters["release_id"]!=manifest["release_id"]||manifest["format"]!="synergy-universal-linux-v1"||manifest["architecture"]!="x86_64"{return Err("Selected package does not match the reviewed release and manifest pin.".into());}
     if require_build_pin{authenticate_release(&pin)?;}
+    let inventory=manifest["files"].as_object().ok_or("Invalid master file inventory.")?;
+    // The receiver supports this contained payload in updates with an
+    // authenticated installed role. Fresh bootstrap keeps its existing bounds.
+    let unified_update = !require_build_pin && contains_unified_indexer_payload(&manifest, inventory)
+        && inventory.keys().filter(|name| !name.starts_with("lib/atlas/")
+            && !name.starts_with("lib/vpn/python/")).count() <= 256
+        && inventory.keys().filter(|name| name.starts_with("lib/vpn/python/")).count() <= 1024;
+    let max_files = if unified_update { INDEXER_FILE_LIMIT } else { 4096 };
+    let bounds = if unified_update {
+        ArchiveBounds { bytes: INDEXER_ARCHIVE_LIMIT, members: INDEXER_ARCHIVE_MEMBERS, extended_names: true }
+    } else {
+        ArchiveBounds { bytes: archive_limit(&manifest)?, members: 8192, extended_names: false }
+    };
     let files:BTreeMap<String,String>=serde_json::from_value(manifest["files"].clone()).map_err(|_|"Invalid master file inventory.")?;
-    if files.is_empty()||files.len()>4096||files.iter().any(|(name,pin)|!safe_member(name)||pin.len()!=64||!pin.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))){return Err("Invalid master inventory paths or digests.".into());}
-    let authenticated_cap=archive_limit(&manifest)?;
-    let mut members=Vec::new();let mut total=1024;walk(root,root,&mut members,&files,&mut total,authenticated_cap)?;
-    let upload_deadline=archive_upload_deadline(total,authenticated_cap)?;
+    if files.is_empty()||files.len()>max_files||files.iter().any(|(name,pin)|!bounds.safe_name(name)||pin.len()!=64||!pin.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))){return Err("Invalid master inventory paths or digests.".into());}
+    let mut members=Vec::new();let mut total=1024;walk(root,root,&mut members,&files,&mut total,&bounds)?;
+    let upload_deadline=archive_upload_deadline(total,bounds.bytes)?;
     if members.iter().filter(|m|!m.directory&&m.name!="package.json").count()!=files.len(){return Err("Master inventory is incomplete.".into());}
     members.sort_by_key(|member|if member.name=="package.json"{0}else{1});
     for member in &mut members {
@@ -251,12 +306,14 @@ fn prepare_master(root:&Path,parameters:&Value,operator_public_key:String,requir
     }
     Ok(Prepared{members,upload_deadline,release:manifest["release_id"].as_str().unwrap().into(),manifest_sha256:pin,public_key:operator_public_key})
 }
-fn tar_header(member:&Member)->[u8;512]{
-    let mut out=[0u8;512];out[..member.name.len()].copy_from_slice(member.name.as_bytes());
+fn tar_header(member:&Member)->Result<[u8;512], &'static str>{
+    let (prefix, name) = ustar_name(&member.name).ok_or("Cannot encode master archive member name.")?;
+    let mut out=[0u8;512];out[..name.len()].copy_from_slice(name.as_bytes());
+    out[345..345+prefix.len()].copy_from_slice(prefix.as_bytes());
     out[100..108].copy_from_slice(b"0000700\0");out[108..116].copy_from_slice(b"0000000\0");out[116..124].copy_from_slice(b"0000000\0");
     out[124..136].copy_from_slice(format!("{:011o}\0",member.size).as_bytes());out[136..148].copy_from_slice(b"00000000000\0");out[148..156].fill(b' ');
     out[156]=if member.directory{b'5'}else{b'0'};out[257..263].copy_from_slice(b"ustar\0");out[263..265].copy_from_slice(b"00");
-    let sum:u32=out.iter().map(|v|*v as u32).sum();out[148..156].copy_from_slice(format!("{:06o}\0 ",sum).as_bytes());out
+    let sum:u32=out.iter().map(|v|*v as u32).sum();out[148..156].copy_from_slice(format!("{:06o}\0 ",sum).as_bytes());Ok(out)
 }
 // Lossless transport encoding only. Python stdlib zlib is mandatory and failure
 // precedes execution; no unverified/plaintext fallback or stdin consumption.
@@ -462,7 +519,7 @@ async fn execute_transport(target:Target,operator:String,parameters:Value,prepar
         if update.is_none(){input.write_all(format!("{}\n",header).as_bytes()).await.map_err(|_|"Cannot send bootstrap header.")?;}
         if let Some(wire)=replacement_wire{input.write_all(&wire).await.map_err(|_|"Cannot send exact staged replacement proof")?;}
         for member in &prepared.members{
-            input.write_all(&tar_header(member)).await.map_err(|_|"Cannot send master archive header.")?;
+            input.write_all(&tar_header(member)?).await.map_err(|_|"Cannot send master archive header.")?;
             if member.directory{continue;}
             let mut file=tokio::fs::File::from_std(member.file.as_ref().ok_or("Verified master descriptor is unavailable.")?.try_clone().map_err(|_|"Cannot stream verified master descriptor.")?);
             let mut remaining=member.size;let mut buffer=[0u8;65536];let mut hash=Sha256::new();
@@ -1317,7 +1374,19 @@ for args in [dict(raw=exact+'MainPID=0\n'),dict(raw=exact.replace('Job=\n','')),
     #[test] fn static_tar_and_operator_contract_is_restricted(){
         assert!(safe_member("tools/controller.py"));for name in ["/etc/passwd","../keys","a/../b","a\\b"]{assert!(!safe_member(name));}
         for name in ["root;reboot","-oProxyCommand=bad","root@host",""]{assert!(validate_operator(name).is_err());}assert!(validate_operator("node-admin").is_ok());
-        let header=tar_header(&Member{name:"package.json".into(),size:12,directory:false,digest:None,file:None});assert_eq!(&header[257..263],b"ustar\0");assert_eq!(header[156],b'0');
+        let header=tar_header(&Member{name:"package.json".into(),size:12,directory:false,digest:None,file:None}).unwrap();assert_eq!(&header[257..263],b"ustar\0");assert_eq!(header[156],b'0');
+        let prefix="lib/atlas/api/node_modules/light-my-request/node_modules/process-warning/test";
+        let suffix="emit-interpolated-string.test.js";
+        let name=format!("{prefix}/{suffix}");
+        assert!(name.len()>100 && safe_ustar_member(&name));
+        assert!(!safe_member(&name));
+        let header=tar_header(&Member{name,size:12,directory:false,digest:None,file:None}).unwrap();
+        assert_eq!(&header[..suffix.len()],suffix.as_bytes());
+        assert_eq!(&header[345..345+prefix.len()],prefix.as_bytes());
+        assert!(!safe_ustar_member(&format!("lib/atlas/{}", "x".repeat(101))));
+        assert!(safe_ustar_member("lib/atlas/fixtures/snow ☃/index.html"));
+        assert!(!safe_member("lib/atlas/fixtures/snow ☃/index.html"));
+        assert!(!safe_member("lib/atlas/./file"));
     }
 }
 

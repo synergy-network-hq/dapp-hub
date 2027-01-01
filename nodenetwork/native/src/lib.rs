@@ -9,6 +9,8 @@ pub mod node_bootstrap;
 mod genesis_stage;
 pub use genesis_stage::GenesisStageReview;
 pub mod commands;
+mod community;
+mod community_release;
 pub mod request_journal;
 mod formation;
 mod r1_identity_creation;
@@ -46,7 +48,6 @@ pub mod consensus_observation;
 mod gateway_admission;
 mod gateway_target;
 mod rpc_deployment;
-mod sentry_vpn_access;
 
 mod operator_auth;
 mod gateway_health;

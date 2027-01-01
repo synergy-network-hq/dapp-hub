@@ -4,7 +4,9 @@ Developer pickup: [Main-branch reconciliation](MIGRATION-STATUS.md) and [histori
 
 The community submission repository and release catalog for Synergy Portal applications. Application source lives here, separately from the Portal host repository. Each application owns its directory, entry point, assets and manifest. NodeNetwork also owns its native controller adapter crate; Portal only registers that reviewed host extension.
 
-Submit applications and updates by pull request; see [CONTRIBUTING.md](CONTRIBUTING.md). Quest and Prism are retired. Planned manifests do not imply implemented or installable applications.
+Submit applications and updates by pull request; see [CONTRIBUTING.md](CONTRIBUTING.md). Quest and Prism are retired. Only NodeNetwork is available in Portal. Other listed applications are marked Coming Soon, including those with source implementations.
+
+Wallet is built into Portal through the Wallet package’s ./portal export. Its source and assets remain in this workspace. It has no dApp installation, widget, or downloadable release in the Hub.
 
 Portal reads `registry/catalog.json` for discovery. Versioned packages belong in this repository's GitHub Releases, as referenced by each application's release descriptor. A catalog entry, GitHub transport, source build, hash or static CI result cannot authorize installation. Every current release is `null`: no qualified downloadable application release is published yet. Native APQE ML-DSA-87 verification, approved publisher roots and the package signing/qualification profile are required before installation or updates can execute.
 

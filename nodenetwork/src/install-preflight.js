@@ -32,10 +32,17 @@ export function installationObservation(value, parameters, target) {
 
 export function matchedMasterInventory(master) {
  const inventory = master?.inventory;
- const limit=master?.archiveLimitBytes??256*1024*1024;
- if(![256,512,1024].map(mib=>mib*1024*1024).includes(limit))return null;
+ const archiveLimit = master?.archiveLimitBytes ?? 256*1024*1024;
+ if (![256,512,1024].map(mib=>mib*1024*1024).includes(archiveLimit)) return null;
+ // The unified Linux package contains the Indexer payload even for a
+ // validator. Native inspection is independent of bootstrap upload capacity.
+ const unified = inventory?.unifiedIndexer === true;
+ if (unified && (master.architecture !== 'Linux x86_64' ||
+  master.releaseTrustVerified !== false || master.installAuthorized !== false)) return null;
+ const limit = unified ? 512*1024*1024 : archiveLimit;
+ const fileLimit = unified ? 8192 : 4096;
  return inventory?.status === 'matched' && Number.isInteger(inventory.verifiedFiles)
-  && inventory.verifiedFiles > 0 && inventory.verifiedFiles <= 4096 && inventory.verifiedFiles === master.fileCount
+  && inventory.verifiedFiles > 0 && inventory.verifiedFiles <= fileLimit && inventory.verifiedFiles === master.fileCount
   && Number.isSafeInteger(inventory.verifiedBytes) && inventory.verifiedBytes >= 0 && inventory.verifiedBytes <= limit
   ? inventory : null;
 }

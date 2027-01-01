@@ -59,12 +59,13 @@ export function WalletRelayStatus({connection}) {
   const endpoint = n?.endpoint;
   const revision = n?.wallet?.connectionRevision;
   const provider = connection.provider;
+  const builtIn = endpoint?.chainId === 9969 && connection.chainId === 'synergy:9969';
   if (!n?.walletConsentSession || !Number.isSafeInteger(revision) ||
-      connection.walletId !== 'synergy-mobile' || connection.chainId !== 'synergy:1266' ||
-      Number(endpoint?.chainId) !== 1266 || typeof provider?.request !== 'function' ||
+      connection.walletId !== 'synergy-mobile' ||
+      (!builtIn && (connection.chainId !== 'synergy:1266' || Number(endpoint?.chainId) !== 1266)) || typeof provider?.request !== 'function' ||
       typeof n.wallet.isCurrentConnection !== 'function') return null;
 
-  const isCurrent = () => !n.recoverySuspended && n.permit('wallet', 'readWallet') &&
+  const isCurrent = () => !n.recoverySuspended && (builtIn ? n.route?.split('/')[0] === 'wallet' : n.permit('wallet', 'readWallet')) &&
     n.wallet.connection === connection && n.wallet.isCurrentConnection(revision, connection.address, connection.chainId);
   if (!isCurrent()) return null;
   const scope = JSON.stringify([n.walletConsentSession, revision, connection.address, connection.chainId,

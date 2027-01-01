@@ -23,7 +23,7 @@ const sentry={...common,profile_id:'internal-sentry',role:'sentry',sentry:{liste
 const target={kind:'remote',host:'fixture.example',port:22,root:'/opt/synergy'};
 
 test('creation hides infrastructure roles while retaining other declared public roles',()=>{
- const roles=nodeRoleCatalog(['validator','rpc_gateway','sentry','ai_compute','observer_light']);
+ const roles=nodeRoleCatalog(['validator','rpc_gateway','sentry','indexer','bootstrap','seed','bootseed','ai_compute','observer_light']);
  const original=JSON.stringify(roles);
  assert.deepEqual(publicCreationRoles(roles).map(role=>role.id),['validator','ai_compute','observer_light']);
  assert.equal(JSON.stringify(roles),original);
@@ -61,7 +61,7 @@ test('existing selected infrastructure records and assignments remain byte-for-b
 });
 
 test('retained infrastructure profiles never mount user validator setup or controller',()=>{
- for(const profile of [gateway,sentry]){
+ for(const profile of [gateway,sentry,...['indexer','bootstrap','seed','bootseed'].map(role=>({role}))]){
   let mounted=false;
   function ValidatorController(){mounted=true;return createElement('button',{},'Generate validator custody');}
   const html=renderToStaticMarkup(createElement(PublicNodeWorkspace,{profile},createElement(ValidatorController)));
@@ -74,7 +74,7 @@ test('retained infrastructure profiles never mount user validator setup or contr
  }
 });
 
-test('engineering controls are guarded by the exact opt-in without altering ingress dispatch',async()=>{
+test('the renderer preserves validator ingress and the native controller rejects internal Sentry operations',async()=>{
  const source=await readFile(new URL('../src/NodeNetwork.jsx',import.meta.url),'utf8');
  assert.ok(source.includes('const rpcSetupTab=sentryRecoveryEnabled?'));
  assert.ok(source.includes('sentryRecoveryEnabled&&section==='));
@@ -82,7 +82,50 @@ test('engineering controls are guarded by the exact opt-in without altering ingr
  const controller=await readFile(new URL('../src/NodeController.jsx',import.meta.url),'utf8');
  assert.ok(controller.includes('if (!sentryRecoveryEnabled && ('));
  assert.ok(controller.includes('sentryRecoveryEnabled&&isLegacySentryTarget(target)'));
- for(const operation of ['validator_ingress_update','validator_ingress_start','validator_ingress_stop','sentry_access'])assert.ok(controller.includes(operation));
+ for(const operation of ['validator_ingress_update','validator_ingress_start','validator_ingress_stop'])assert.ok(controller.includes(operation));
+ const dispatch=await readFile(new URL('../native/src/commands.rs',import.meta.url),'utf8');
+ const request=await readFile(new URL('../native/src/node_controller.rs',import.meta.url),'utf8');
+ const authorization=await readFile(new URL('../native/src/operator_authorization.rs',import.meta.url),'utf8');
+ assert.doesNotMatch(dispatch,/\bsentry_access\b/);
+ assert.match(dispatch,/request\.validate\(\)\?/);
+ assert.match(request,/internal_infrastructure_operation\(&self\.operation\).*Internal Gateway\/Sentry management is outside user NodeNetwork/);
+ assert.match(dispatch,/network_profile\.is_some\(\) \|\| recover_gateway_controller\.unwrap_or\(false\)/);
+ assert.doesNotMatch(dispatch,/repair_installed_gateway_controller|prepare_existing_gateway_stage/);
+ assert.match(authorization,/internal_infrastructure_operation\(&grant\.operation\)/);
+});
+
+test('retained infrastructure stays untouched when profiles change after the public view is opened',()=>{
+ const old=globalThis.localStorage;
+ try{
+  let raw=JSON.stringify({profiles:[validator],selections:{}}),hook;
+  globalThis.localStorage={getItem(){return raw},setItem(){assert.fail('internal profile or assignment changed')}};
+  function Probe(){hook=useNetworkProvisioning(target);return null;}
+  renderToStaticMarkup(createElement(Probe));
+  for(const internal of [gateway,sentry]){
+   raw=JSON.stringify({profiles:[validator,internal],selections:{[networkTargetKey(target)]:internal.profile_id}});
+   assert.throws(()=>hook.save({...validator,profile_id:internal.profile_id}),/Synergy-operated/);
+   assert.throws(()=>hook.save({...internal,profile_id:'new-internal'}),/Synergy-operated/);
+   assert.throws(()=>hook.remove(internal.profile_id),/Synergy-operated/);
+   assert.throws(()=>hook.select(internal.profile_id),/Synergy-operated/);
+   assert.throws(()=>hook.select(validator.profile_id),/Synergy-operated/);
+  }
+ }finally{if(old===undefined)delete globalThis.localStorage;else globalThis.localStorage=old;}
+});
+
+test('user targets can still save, select and remove drafts alongside independent infrastructure records',()=>{
+ const old=globalThis.localStorage;
+ try{
+  const retained={profiles:[gateway],selections:{[networkTargetKey({...target,host:'internal.example'})]:gateway.profile_id}};
+  let raw=JSON.stringify(retained),hook;
+  globalThis.localStorage={getItem(){return raw},setItem(key,value){assert.equal(key,networkProfileStoreKey);raw=value}};
+  function Probe(){hook=useNetworkProvisioning(target);return null;}
+  renderToStaticMarkup(createElement(Probe));
+  hook.save(validator);
+  hook.select(validator.profile_id);
+  assert.deepEqual(JSON.parse(raw).selections,{...retained.selections,[networkTargetKey(target)]:validator.profile_id});
+  hook.remove(validator.profile_id);
+  assert.deepEqual(JSON.parse(raw),retained);
+ }finally{if(old===undefined)delete globalThis.localStorage;else globalThis.localStorage=old;}
 });
 
 test('retired recovery flag cannot expose infrastructure or assign it to a user target',async()=>{

@@ -10,7 +10,6 @@ use zeroize::Zeroizing;
 mod r1_creation;
 const PROFILE:&str="nodenetwork-isolated-formation-authorization-v1";
 const BOOTSTRAP:&str=include_str!(concat!(env!("SYNERGY_NODE_ENGINE_ROOT"),"/bootstrap.py"));
-const GATEWAY_CONTROLLER:&str=include_str!(concat!(env!("SYNERGY_NODE_ENGINE_ROOT"),"/controller.py"));
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BoundTarget {kind:String,host:Option<String>,port:Option<u16>,root:String,host_key:Option<String>,machine_id_sha256:Option<String>,#[serde(default)]guest:Option<crate::managed_guest::GuestBinding>}
@@ -94,95 +93,29 @@ fn validate(raw:&str,target:&Target,expected:&str,now:u64)->Result<Document,Stri
  if d.genesis_pins.as_ref().is_some_and(|p|p.len()!=3||!["genesis.json","authority.json","authority-root.pub"].iter().all(|n|p.get(*n).is_some_and(|s|pin(s)))){return Err("Exact independently approved Genesis pins required".into());}
  Ok(d)
 }
-pub fn prepare(path:&Path,target:&Target,selected_profile:Option<&Value>,control:&Path,repair_installed_gateway:bool)->Result<Prepared,String>{
- if !cfg!(debug_assertions){return Err("Operator authorization is unavailable in production builds".into());}
- let probe=read(path,65536)?;
- let value:Value=serde_json::from_slice(&probe).map_err(|_|"Invalid authorization document")?;
- if value["profile"]=="nodenetwork-r1-user-validator-creation-authorization-v1"{
-  if selected_profile.is_some()||repair_installed_gateway{return Err("R1 user creation cannot use an internal infrastructure workflow".into())}
-  return r1_creation::prepare(path,target)
+pub fn prepare(path: &Path, target: &Target) -> Result<Prepared, String> {
+ if !cfg!(debug_assertions) {
+  return Err("Operator authorization is unavailable in production builds".into());
  }
-
- let bytes=read(path,65536)?;let expected=digest(&bytes);
- let runtime = !initial_pin_allowed(&expected);
- if runtime && selected_profile.is_none() {
-  return Err("An independently approved engineering authorization or selected gateway profile is required".into());
+ let probe = read(path, 65536)?;
+ let value: Value = serde_json::from_slice(&probe).map_err(|_| "Invalid authorization document")?;
+ if value["profile"] == "nodenetwork-r1-user-validator-creation-authorization-v1" {
+  return r1_creation::prepare(path, target);
  }
- let when=if repair_installed_gateway {
-  if !runtime||selected_profile.is_none(){return Err("Repair requires the original managed gateway profile".into())}
-  let original:Value=serde_json::from_slice(&bytes).map_err(|_|"Invalid original gateway authorization")?;
-  // Repair verifies the already consumed scope. It cannot stage or renew a grant.
-  original["expires_at"].as_u64().and_then(|v|v.checked_sub(1)).ok_or("Invalid original gateway expiry")?
- }else{
-  SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"Clock unavailable")?.as_secs()
- };
- let mut prepared = prepare_pinned(path,target,&expected,when)?;
- let doc: Value = serde_json::from_str(&prepared.document).map_err(|_|"Invalid exact authorization")?;
- if let Some(selected) = selected_profile {
-  let role=selected["role"].as_str().ok_or("Select the authorized network role.")?;
-  match role{
-   "rpc_gateway"=>require_gateway_initial(&doc)?,
-   "sentry" if !runtime=>require_sentry_initial(&doc)?,
-   _=>return Err("Sentry setup requires an independently compiled initial authorization.".into()),
-  }
-  let expected = doc["artifacts"][NETWORK_PROFILE].as_str().filter(|value| pin(value))
-   .ok_or("The authorization must bind a managed network profile")?;
-  let profile = read(&path.parent().ok_or("The authorization needs a parent folder")?.join(NETWORK_PROFILE), 16384)?;
-  let profile_data: Value = serde_json::from_slice(&profile).map_err(|_|"Invalid managed network profile")?;
-  if digest(&profile) != expected || &profile_data != selected
-   || !["network_id","chain_id","node_name"].iter().all(|key| profile_data[*key] == doc[*key])
-   || profile_data["role"] != role {
-   return Err("The selected profile differs from the exact authorized role profile".into());
-  }
-  prepared.summary["network_profile_sha256"] = json!(expected);
-  prepared.summary["genesis_hash"] = profile_data["genesis_hash"].clone();
-  prepared.summary["network_authority_sha256"] = profile_data["origin"]["authority-root.pub"].clone();
-  prepared.summary["public_hostname"] = profile_data["gateway"]["public_hostname"].clone();
-  if runtime {
-   let routing = profile_data["gateway"].as_object().ok_or("Gateway routing is required")?;
-   let endpoints = routing.get("sentry_endpoints").and_then(Value::as_array)
-    .filter(|routes| (1..=8).contains(&routes.len()))
-    .ok_or("Gateway authorization requires public Sentry endpoints")?;
-   let mut hosts = std::collections::HashSet::new();
-   for endpoint in endpoints {
-    let address = endpoint.as_str().and_then(|value| value.parse::<std::net::SocketAddr>().ok())
-     .filter(|address| address.port() != 0 && !address.ip().is_loopback()
-       && !address.ip().is_unspecified() && !address.ip().is_multicast()
-       && hosts.insert(address.ip()))
-     .ok_or("Gateway Sentry endpoints must be distinct and explicit")?;
-    if endpoint.as_str() != Some(address.to_string().as_str()) {
-     return Err("Gateway Sentry endpoints must use canonical addresses".into());
-    }
-   }
-   if ["vpn_provider_sha256","vpn_credential_locator_sha256","validator_relay_port"]
-    .iter().any(|key| routing.contains_key(*key)) {
-    return Err("Public Sentry routing requires a gateway profile without VPN commitments".into());
-   }
-   prepared.summary["sentry_endpoints"] = json!(endpoints);
-   let release = doc["release_id"].as_str().ok_or("Missing independently approved gateway release")?;
-   let package = doc["manifest_sha256"].as_str().ok_or("Missing independently approved package digest")?;
-   if target.kind!="remote" || target.guest.is_some() || doc["sequence"]!=1
-    || !node_bootstrap::matches_builtin_release(release,package) {
-    return Err("Profile approval requires a fresh physical target and independently authenticated gateway release".into());
-   }
-   let known_host = node_controller::bootstrap_host_pin(target,control)?;
-   let known_host = read(&known_host,2048)?;
-   if std::str::from_utf8(&known_host).map_err(|_|"Invalid independent SSH host pin")?.trim()
-    != prepared.host_key.as_deref().ok_or("The profile authorization lacks its bound host identity")? {
-    return Err("Gateway profile authorization differs from the independently pinned host".into());
-   }
-   verify_runtime_initial(&prepared.document,target,&prepared.sha256,expected)?;
-   prepared.runtime_profile_sha256 = Some(expected.to_string());
-  }
- } else if doc["artifacts"].get(NETWORK_PROFILE).is_some() {
-  return Err("Select the managed network profile before reviewing this authorization".into());
+ let expected = digest(&probe);
+ if !initial_pin_allowed(&expected) {
+  return Err("An independently approved user authorization is required".into());
  }
- Ok(prepared)
+ let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "Clock unavailable")?.as_secs();
+ prepare_pinned(path, target, &expected, now)
 }
 fn prepare_pinned(path:&Path,target:&Target,expected:&str,now:u64)->Result<Prepared,String>{
  let raw=read(path,65536)?;let text=std::str::from_utf8(&raw).map_err(|_|"Authorization must be exact UTF8 JSON")?;
  let d=validate(text,target,expected,now)?;
- initial_gateway_profile(&d)?;
+ if d.artifacts.contains_key(NETWORK_PROFILE) || d.requests.iter()
+  .any(|grant| node_controller::internal_infrastructure_operation(&grant.operation)) {
+  return Err("Internal Gateway/Sentry management is outside user NodeNetwork".into());
+ }
  if target.kind=="local"{let machine=read(Path::new("/etc/machine-id"),128)?;if Some(digest(&machine))!=d.target.machine_id_sha256{return Err("Local machine identity differs from the approved document".into());}}
  let mut artifacts=BTreeMap::new();
  for (name,pin) in &d.artifacts{let bytes=read(&path.parent().unwrap().join(name),limit(name).unwrap())?;if digest(&bytes)!=*pin{return Err("Selected authorization artifact digest differs".into());}artifacts.insert(name.clone(),Zeroizing::new(STANDARD.encode(&bytes)));}
@@ -193,24 +126,6 @@ fn prepare_pinned(path:&Path,target:&Target,expected:&str,now:u64)->Result<Prepa
  if wire.len()>12*1024*1024{return Err("Authorization transfer exceeds bound".into());}
  Ok(Prepared{wire,document:text.into(),continuation:None,host_key:d.target.host_key,sha256:expected.into(),runtime_profile_sha256:None,r1_acceptance_sha256:None,r1_nic_hex:None,r1_acceptance_document:None,r1_stage_approval:None,summary:json!({"sha256":expected,"sequence":d.sequence,"expires_at":d.expires_at,"release_id":d.release_id,"manifest_sha256":d.manifest_sha256,"network_id":d.network_id,"chain_id":d.chain_id.to_string(),"node_name":d.node_name,"artifact_count":d.artifacts.len(),"requests":d.requests.iter().map(|r|json!({"operation":r.operation,"request_sha256":r.request_sha256})).collect::<Vec<_>>()})})
 }
-pub async fn execute(target:Target,operator:String,prepared:Prepared,control:&Path)->Result<Value,String>{
- execute_scope(target,operator,prepared,control,"--stage-engineering-authorization").await
-}
-
-pub(super) async fn prepare_existing_gateway_stage(target:Target,operator:String,prepared:Prepared,control:&Path)->Result<Value,String>{
- if prepared.runtime_profile_sha256.is_none() || prepared.continuation.is_some() || target.kind!="remote" || target.guest.is_some() {
-  return Err("Only the original reviewed remote gateway profile can prepare its existing staging".into());
- }
- execute_scope(target,operator,prepared,control,"--prepare-existing-gateway-stage").await
-}
-
-pub(super) async fn repair_installed_gateway_controller(target:Target,operator:String,prepared:Prepared,control:&Path)->Result<Value,String>{
- if prepared.runtime_profile_sha256.is_none() || prepared.continuation.is_some() || target.kind!="remote" || target.guest.is_some() {
-  return Err("The installed gateway controller requires its original reviewed remote profile".into());
- }
- execute_scope(target,operator,prepared,control,"--repair-installed-gateway-controller").await
-}
-
 const AUTHORIZATION_LOADER_LIMIT:usize=96*1024;
 struct AuthorizationFrame{stub:String,prefix:Vec<u8>}
 fn authorization_frame(action:&str,continuation:bool,document:&str,target:&Target,loader:&str)->Result<Option<AuthorizationFrame>,String>{
@@ -224,7 +139,8 @@ fn authorization_frame(action:&str,continuation:bool,document:&str,target:&Targe
  Ok(Some(AuthorizationFrame{stub,prefix:loader.as_bytes().to_vec()}))
 }
 
-async fn execute_scope(target:Target,operator:String,mut prepared:Prepared,control:&Path,action:&str)->Result<Value,String>{
+pub async fn execute(target:Target,operator:String,prepared:Prepared,control:&Path)->Result<Value,String>{
+ let action="--stage-engineering-authorization";
  target.validate()?;node_bootstrap::validate_operator(&operator)?;
  let _serial=node_controller::SERIAL.lock().await;
  // Retire only this app-owned prior channel before applying the exact new pin.
@@ -238,13 +154,6 @@ async fn execute_scope(target:Target,operator:String,mut prepared:Prepared,contr
   else{use std::io::Write;let mut options=std::fs::OpenOptions::new();options.write(true).create_new(true);#[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}options.open(&pin_path).and_then(|mut f|{f.write_all(expected.as_bytes())?;f.sync_all()}).map_err(|_|"Cannot protect authorization host pin")?;}
  }
  let continuation=prepared.continuation.as_ref().map(|(initial,parent,formation)|format!("NATIVE_AUTHENTICATED_AUTHORIZATION_INITIAL_SHA256=\"{initial}\"\nNATIVE_AUTHENTICATED_AUTHORIZATION_PARENT_SHA256=\"{parent}\"\nNATIVE_AUTHENTICATED_AUTHORIZATION_FORMATION_SHA256=\"{formation}\"\n")).unwrap_or_default();
- let replacement=if action=="--repair-installed-gateway-controller" {
-  let mut wire:Value=serde_json::from_slice(&prepared.wire).map_err(|_|"Invalid reviewed gateway scope")?;
-  wire.as_object_mut().ok_or("Invalid reviewed gateway scope")?.insert("gateway_controller_source".into(),json!(GATEWAY_CONTROLLER));
-  prepared.wire=Zeroizing::new(serde_json::to_vec(&wire).map_err(|_|"Cannot encode the verified controller recovery scope")?);
-  if prepared.wire.len()>12*1024*1024{return Err("Gateway controller recovery exceeds its transfer bound".into())}
-  format!("NATIVE_AUTHENTICATED_GATEWAY_CONTROLLER_SHA256=\"{}\"\n",digest(GATEWAY_CONTROLLER.as_bytes()))
- }else{String::new()};
  let continuation=if let Some(acceptance)=&prepared.r1_acceptance_sha256{
   let nic=prepared.r1_nic_hex.as_deref().ok_or("Missing R1 network")?;
   if !prepared.r1_stage_approval.as_ref().is_some_and(|proof|proof.matches(&prepared.sha256,nic)){
@@ -257,7 +166,7 @@ async fn execute_scope(target:Target,operator:String,mut prepared:Prepared,contr
   }
   globals
  }else{continuation};
- let script=format!("NATIVE_AUTHENTICATED_AUTHORIZATION_SHA256=\"{}\"\n{continuation}{replacement}{BOOTSTRAP}",prepared.sha256);
+ let script=format!("NATIVE_AUTHENTICATED_AUTHORIZATION_SHA256=\"{}\"\n{continuation}{BOOTSTRAP}",prepared.sha256);
  let script=node_bootstrap::bootstrap_script(&script)?;
  let frame=authorization_frame(action,prepared.continuation.is_some(),&prepared.document,&target,&script)?;
  let command_script=frame.as_ref().map(|value|value.stub.as_str()).unwrap_or(&script);

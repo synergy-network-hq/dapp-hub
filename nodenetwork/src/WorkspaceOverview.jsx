@@ -1,15 +1,42 @@
-import {WorkspaceBadge as Badge,WorkspaceButton as Button,WorkspaceCard as Card,WorkspaceIcon as Icon,WorkspaceMetric as Metric} from './WorkspaceUI.jsx';
-import logo from '../assets/workspace-logo.png';
+import {WorkspaceIcon as Icon} from './WorkspaceUI.jsx';
+import {NetworkVisual} from './NetworkVisual.jsx';
+import {ActivityPanel,ValidatorRing} from './ActivityPanel.jsx';
 import {workspaceOverviewState} from './workspace-overview.js';
-export function WorkspaceOverview({observation,permitted,target,profile,onNavigate,onRefresh,children}){
- const state=workspaceOverviewState({observation,permitted,target}),label=target?target.kind==='local'?'This computer':`${target.host}:${target.port||22}`:'No machine selected';
- return <div className="stack"><section className="hero-card"><div className="hero-copy"><Badge tone={state.tone}><Icon name="pulse" size={12}/> {state.label}</Badge><h2 className="hero-title">{state.title}</h2><p className="hero-description">{state.description}</p><div className="hero-buttons"><Button variant="primary" onClick={()=>onNavigate('operations')}>View my node</Button><Button onClick={()=>onNavigate('performance')}>View performance</Button></div></div><div className="hero-visual" aria-hidden="true"><img src={logo} className="hero-logo" alt="" width="180" height="180"/></div><div className="hero-status"><span><Icon name="server" size={14}/>{label}</span><span><Icon name={target?.kind==='local'?'cpu':'cloud'} size={14}/>{target?'Managed target selected':'Monitor only'}</span><span><Icon name="globe" size={14}/>{profile.name}</span></div></section>
- <div className="node-identity-strip"><div><span>Selected target</span><strong className="mono">{label}</strong></div><div><span>Observation network</span><strong>{profile.name} · {profile.chainId}</strong></div><div><span>Runs on</span><strong>{target?target.kind==='local'?'This computer':'Remote machine':'Not selected'}</strong></div><small>Configured choices · target health requires a native inspection</small></div>
- <div className="grid-4"><Metric label="Node uptime" value="—" foot="Native service inspection required" detail="Native service inspection required" icon="clock"/><Metric label="Connected peers" value="—" detail="Managed node not inspected" icon="link"/><Metric label="CPU usage" value="—" detail="No current machine measurement" icon="cpu"/><Metric label="Memory used" value="—" detail="No current machine measurement" icon="storage"/></div>
- <div className="grid-2 priority-cards"><Card title="Your managed node" aside={<Badge>Inspection required</Badge>}><div className="workspace-summary-value">{target?'Ready to inspect':'Choose a machine'}</div><p className="small muted">{target?'A saved target is available. Read its controller to establish exact software, role and identity.':'Select this computer or a remote machine, then verify its identity through native controls.'}</p><div className="divider"/><div className="kv-row"><span>Machine</span><strong>{label}</strong></div><div className="kv-row"><span>Operation authority</span><strong>Native review required</strong></div><Button icon="server" onClick={()=>onNavigate(target?'operations':'settings')}>{target?'Open my node':'Select a target'}</Button></Card>
- <Card title="Your selected network" aside={<Badge tone={state.tone}>{state.label}</Badge>}><div className="workspace-summary-value">{state.height??'—'}<span className="unit"> finalized height</span></div><p className="small muted">{state.available?'Latest selected public RPC observation':'Waiting for a valid selected-network response'}</p><div className="divider"/><div className="kv-row"><span>Chain ID</span><strong>{profile.chainId}</strong></div><div className="kv-row"><span>Observed epoch</span><strong>{state.epoch??'Unavailable'}</strong></div><p className="help">An RPC report does not independently verify a certificate, node health or enrollment.</p><Button icon="refresh" onClick={onRefresh} disabled={!permitted||observation.loading}>Refresh public observation</Button></Card></div>
- <div className="grid-main"><Card title="Keeping up with the network" aside={<Badge>Not measured</Badge>}><div className="chart-intro"><div><strong className="chart-big">—</strong><span className="small muted"> blocks behind</span></div><span className="meta muted">Managed telemetry</span></div><div className="workspace-chart-empty"><Icon name="chart" size={30}/><strong>No verified telemetry series yet</strong><p>Read your node in Monitoring or open a saved performance capture. No illustrative trend is presented as live data.</p><Button onClick={()=>onNavigate('monitoring')}>Open monitoring</Button></div></Card>
- <Card title="A little attention goes a long way"><div className="checklist-mini">{[['server','Verify the selected machine','Confirm the exact target and its native controller.','settings'],['download','Review software before updating','Inspect an authenticated package and preserve pending outcomes.','updates'],['shield','Review your recovery plan','Keep custody and signing history within the managed root.','security']].map(([icon,title,desc,view])=><div className="list-row" key={view}><span className="circle-icon"><Icon name={icon} size={16}/></span><div><strong className="small">{title}</strong><p className="help">{desc}</p><button className="workspace-text-link" onClick={()=>onNavigate(view)}>Open {view==='security'?'security & recovery':view} →</button></div></div>)}</div></Card></div>
- {children}
+import {formatCount as fmt} from './network-activity.js';
+
+export function WorkspaceOverview({observation,permitted,target,profile,activity,summary,head,onNavigate,onRefresh,refreshing,children}){
+ const state=workspaceOverviewState({observation,permitted,target});
+ const machine=target?.kind==='local'?'This computer':target?.host;
+ const block=permitted?head??state.height:null;
+ const testnet=Number(profile.chainId)===9969;
+ const label=machine?'Machine selected':'Community validator';
+ const rows=activity?.data;
+ const last=rows?.at(-1);
+ return <div className="nn-home">
+  <section className="nn-welcome">
+   <NetworkVisual/>
+   <div className="nn-intro">
+    <div className="nn-kicker"><Icon name={machine?'server':'globe'} size={15}/>{label}</div>
+    <h1>{machine?'Check your validator':'Run your own validator'}</h1>
+    <p>{machine?<>Inspect <bdi>{machine}</bdi> to see what’s installed and whether your validator is participating.</>:
+      'Help confirm transactions on Synergy. Choose a computer, protect your keys and register with your Wallet.'}</p>
+    <div className="nn-actions"><button className="nn-action" onClick={()=>onNavigate(machine?'operations':'setup')}>{machine?'Inspect my node':'Set up a validator'}<Icon name="chevron" size={17}/></button>
+    <button className="nn-link" onClick={()=>onNavigate(machine?'setup':'monitoring')}>{machine?'Continue setup':'How it works'}</button></div>
+   </div>
+  </section>
+  <section className="nn-stats" aria-label="Public network and setup">
+   {[
+    ['activity',block==null&&last?'Indexed block':testnet?'Reported block':'Public block',block==null&&!last?(permitted?'Waiting for data':'Permission needed'):fmt(block??last.height),profile.name+' · '+profile.chainId],
+    ['calendar','Indexed epoch',last?fmt(last.epoch):'Unavailable',last?'At indexed block '+fmt(last.height):'From Atlas'],
+    ['wallet',testnet?'Validator bond':'Network',testnet?'50,000 tSNRG':profile.name,testnet?'Locked when you join':'Selected for viewing'],
+    ['server','Your machine',machine||'Choose a machine',machine?'Check status':'Start setup',machine?'operations':'setup']
+   ].map(([icon,title,value,detail,destination])=><div key={icon}>
+     <div className="nn-label"><Icon name={icon} size={16}/>{title}</div>
+     <strong title={String(value)}>{value}</strong>
+     {destination?<button className="nn-text" onClick={()=>onNavigate(destination)}>{detail} <Icon name="chevron" size={13}/></button>:<small>{detail}</small>}
+   </div>)}
+  </section>
+  <div className="nn-metrics"><ActivityPanel {...{activity,onRefresh,refreshing}}/><ValidatorRing summary={summary}/></div>
+  {children}
  </div>;
 }

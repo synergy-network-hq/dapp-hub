@@ -59,7 +59,7 @@ const starterTests = JSON.stringify(
       { name: "publishes increment", assertion: "abi-method", value: "increment" },
       { name: "publishes get", assertion: "abi-method", value: "get" },
       { name: "declares counter state", assertion: "state-field", value: "counter" },
-      { name: "targets Testnet v3 chain 1266", assertion: "manifest-chain", value: 1266 },
+      { name: "targets Synergy Testnet chain 9969", assertion: "manifest-chain", value: 9969 },
       { name: "produces bytecode", assertion: "bytecode-nonempty", value: true },
     ],
   },
@@ -101,7 +101,7 @@ export function createBlankProject(name: string): ForgeProject {
   const files = [
     makeWorkspaceFile(
       "synq.toml",
-      `[package]\nname = "${safeName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}"\n\n[network]\nid = "synergy-testnet-v3"\nchain_id = 1266\n\n[runtime]\ntarget = "AIVM"\n`,
+      `[package]\nname = "${safeName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}"\n\n[network]\nid = "synergy-testnet"\nchain_id = 9969\n\n[runtime]\ntarget = "AIVM"\n`,
     ),
     makeWorkspaceFile(
       "README.md",

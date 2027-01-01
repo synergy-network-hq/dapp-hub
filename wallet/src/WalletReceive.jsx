@@ -10,7 +10,7 @@ export function Receive({account, endpoint, endpointKey, consentSession, readCon
   const chainId = Number(endpoint?.chainId);
   const networkName = typeof endpoint?.name === 'string' && endpoint.name.trim() ? endpoint.name : null;
   const hasNetwork = !!networkName && Number.isSafeInteger(chainId) && chainId > 0;
-  const supportedNetwork = hasNetwork && chainId === 1266;
+  const supportedNetwork = hasNetwork && (chainId === 9969 || chainId === 1266);
   const canReceive = supportedNetwork && isProtectedWalletAddress(account) && canUse();
   const key = JSON.stringify([account, endpointKey, endpoint?.id, endpoint?.networkKey, endpoint?.rpc, networkName, chainId,
     endpoint?.genesisHash, consentSession, canReceive]);
@@ -23,7 +23,7 @@ export function Receive({account, endpoint, endpointKey, consentSession, readCon
   const copyInProgress = useRef(false);
   const [checkRequest, setCheckRequest] = useState(null);
   const activeCheck = checkRequest?.scope === current ? checkRequest : null;
-  const canCheck = canReceive && typeof readRpc === 'function' && typeof endpoint.rpc === 'string' && !!endpoint.rpc;
+  const canCheck = chainId === 1266 && canReceive && typeof readRpc === 'function' && typeof endpoint.rpc === 'string' && !!endpoint.rpc;
   const liveCheck = useRef(null);
   useLayoutEffect(() => {
     liveCheck.current = activeCheck;
@@ -128,9 +128,9 @@ export function Receive({account, endpoint, endpointKey, consentSession, readCon
   const image = qr?.scope === current ? qr.url : null;
   const error = qr?.scope === current ? qr.error : null;
   const copyLabel = pendingCopy === current ? 'Copying address…' : pendingCopy ? 'Waiting for clipboard…' : 'Copy public address';
-  return <Card title="Receive SNRG">
+  return <Card title={chainId===9969?'Receive tSNRG':'Receive SNRG'}>
     <p>{hasNetwork ? `Selected network · ${networkName} · Chain ${chainId}` : 'Selected network unavailable'}</p>
-    {!supportedNetwork ? <p role="status">Select a Synergy Testnet endpoint on chain 1266 to use Receive.</p> :
+    {!supportedNetwork ? <p role="status">Select a Synergy Testnet endpoint matching your wallet to receive funds.</p> :
       !canReceive ? <p role="status">This connection does not provide a current Synergy Wallet receive address. Open Synergy Wallet to confirm your receive address.</p> :
         <>
           {canCheck && <section aria-label="Receive network observation">

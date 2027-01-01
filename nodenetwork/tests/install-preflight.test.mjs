@@ -100,3 +100,19 @@ test('large master review inventory remains bounded by its exact native-declared
  assert.equal(matchedMasterInventory({...master,archiveLimitBytes:undefined}),null);
  assert.equal(matchedMasterInventory({...master,inventory:{...master.inventory,verifiedFiles:90}}),null);
 });
+
+test('the unified Indexer review accepts its own inventory without raising the bootstrap cap',()=>{
+ const archiveLimitBytes=256*1024*1024;
+ const inventory={status:'matched',unifiedIndexer:true,verifiedFiles:8192,verifiedBytes:512*1024*1024};
+ const master={architecture:'Linux x86_64',fileCount:8192,archiveLimitBytes,inventory,
+  releaseTrustVerified:false,installAuthorized:false};
+ assert.equal(matchedMasterInventory(master),inventory);
+ assert.equal(master.archiveLimitBytes,archiveLimitBytes);
+ for(const patch of [{unifiedIndexer:undefined},{unifiedIndexer:false},{unifiedIndexer:'true'},
+  {status:'unavailable'},{verifiedFiles:8191},{verifiedBytes:inventory.verifiedBytes+1}]) {
+  assert.equal(matchedMasterInventory({...master,inventory:{...inventory,...patch}}),null);
+ }
+ assert.equal(matchedMasterInventory({...master,fileCount:8193,inventory:{...inventory,verifiedFiles:8193}}),null);
+ assert.equal(matchedMasterInventory({...master,installAuthorized:true}),null);
+ assert.equal(matchedMasterInventory({...master,releaseTrustVerified:true}),null);
+});

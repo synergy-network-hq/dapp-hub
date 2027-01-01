@@ -2,53 +2,11 @@
   "schemaVersion": 1,
   "id": "wallet",
   "name": "Wallet",
-  "desc": "View accounts, balances and transaction history.",
-  "audience": "Everyone",
-  "status": "available",
+  "desc": "Portal account, public balance, receive address and connection management.",
   "publisher": "Synergy Network",
-  "category": "Assets & Finance",
-  "sections": [
-    "Portfolio",
-    "SNRG",
-    "Tokens",
-    "NFTs",
-    "Send",
-    "Receive",
-    "Transaction history",
-    "Cross-chain assets",
-    "Connected applications",
-    "Transaction approvals",
-    "Account management",
-    "Address book",
-    "Hardware wallets",
-    "Recovery & security"
-  ],
-  "widgets": [
-    "Portfolio balance",
-    "Wallet activity"
-  ],
-  "manifest": {
-    "schemaVersion": 1,
-    "id": "wallet",
-    "name": "Wallet",
-    "version": "0.0.1",
-    "runtime": "portal-bundled",
-    "capabilities": [
-      "readWallet",
-      "externalLinks"
-    ],
-    "widgets": [
-      {
-        "key": "balance",
-        "name": "Portfolio balance"
-      },
-      {
-        "key": "activity",
-        "name": "Wallet activity"
-      }
-    ]
-  },
-  "implementationStatus": "bundled",
+  "implementationStatus": "built-in",
   "sourceDirectory": "wallet",
-  "release": null
+  "release": null,
+  "entry": "./portal",
+  "version": "0.1.0"
 }

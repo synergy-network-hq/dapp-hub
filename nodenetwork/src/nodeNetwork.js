@@ -1,6 +1,6 @@
 // Public observations never grant enrollment, installation or signing authority.
 import {rpcReadinessObservation} from '@synergy-network/dapp-data-view/protocol-observations';
-import {confirmReportedGenesis,genesisDigest} from './genesis-pin.js';
+import {confirmReportedGenesis,genesisDigest,readTestnetIdentity} from './genesis-pin.js';
 import {isCurrentCanaryReadProfile,canaryRuntimeObservation} from './canary-runtime.js';
 export const CANARY_PROFILE = Object.freeze({
  id:'posy-canary', name:'PoSy Canary', chainId:99999,
@@ -9,6 +9,7 @@ export const CANARY_PROFILE = Object.freeze({
 
 export function nodeNetworkTarget(value) {
  if(value?.root!==undefined&&value.root!=='/opt/synergy')throw Error('Saved validator root is unsupported; recover the original configuration before selecting a target.');
+ if(value?.kind==='local'&&value.roleAccount!=null)throw Error('Local setup uses your signed-in account.');
  if(value?.kind==='local'&&value.guest!=null)throw Error('Managed guest requires its physical host.');
  if(value?.kind==='local')return {kind:'local',root:'/opt/synergy'};
  if(value?.kind!=='remote' || typeof value.host!=='string')throw new Error('Choose this machine or a remote host.');
@@ -23,6 +24,11 @@ export function nodeNetworkTarget(value) {
  const port=rawPort==null||rawPort===''?22:Number(rawPort);
  if(!Number.isInteger(port)||port<1||port>65535)throw new Error('Enter an SSH port between 1 and 65535.');
  const target={kind:'remote',host,...(port!==22?{port}:{}),root:'/opt/synergy'};
+ if(value.roleAccount!=null){
+  if(typeof value.roleAccount!=='string'||!/^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*$/.test(value.roleAccount)||['.','..'].includes(value.roleAccount))
+   throw Error('Enter the SSH account name without an address or password.');
+  target.roleAccount=value.roleAccount;
+ }
  if(value.guest!=null){const g=value.guest;if(!g||Object.keys(g).sort().join(',')!=='create_request_sha256,guest_id,ssh_host_fingerprint,ssh_host_public_key'||!/^[a-z][a-z0-9-]{0,31}$/.test(g.guest_id)||!/^[a-f0-9]{64}$/.test(g.create_request_sha256)||!/^ssh-ed25519 [A-Za-z0-9+/]{68}$/.test(g.ssh_host_public_key)||!/^SHA256:[A-Za-z0-9+/]{43}$/.test(g.ssh_host_fingerprint))throw Error('Saved managed guest identity is malformed; no direct endpoint is inferred.');target.guest={...g};}
  return target;
 }
@@ -38,12 +44,20 @@ export async function readNodeNetwork(request, profile, signal) {
  const options={endpoint:profile.rpc,signal};
  const chain=await request('synergy_chainStatus',[],options);
  signal?.throwIfAborted();
- if (!Number.isSafeInteger(chain?.chain_id) || chain.chain_id!==expected) {
+ const currentTestnet=expected===9969;
+ if (currentTestnet ? chain?.chain_id!=='9969' : !Number.isSafeInteger(chain?.chain_id)||chain.chain_id!==expected) {
   throw new Error(`Network mismatch: expected chain ${expected}. No node operations are authorized.`);
  }
  const chainReceivedAt=Date.now();
  let reportedNetwork=null,canaryRuntime=null;
- if(isCurrentCanaryReadProfile(profile)){
+ let reportedHeight=null;
+ if(currentTestnet){
+  reportedNetwork=await readTestnetIdentity(request,profile,signal);
+  reportedHeight=await request('synergy_blockNumber',[],options);
+  signal?.throwIfAborted();
+  if(typeof reportedHeight!=='string'||!/^(0|[1-9][0-9]*)$/.test(reportedHeight))
+   throw Error('The Core RPC did not report a block height.');
+ }else if(isCurrentCanaryReadProfile(profile)){
   const value=await request('synergy_chainTelemetry',{},options);
   signal?.throwIfAborted();
   canaryRuntime=canaryRuntimeObservation(value,profile);
@@ -67,7 +81,7 @@ export async function readNodeNetwork(request, profile, signal) {
   if(result.status==='fulfilled'){observations[names[index]]=result.value.value;receivedAt[names[index]]=result.value.receivedAt;}
   else errors[names[index]]=String(result.reason?.message||result.reason);
  });
- return {chain,chainReceivedAt,configuredGenesis:pin,reportedNetwork,canaryRuntime,observations,receivedAt,errors,checkedAt:Date.now()};
+ return {chain,chainReceivedAt,configuredGenesis:pin,reportedNetwork,reportedHeight,canaryRuntime,observations,receivedAt,errors,checkedAt:Date.now()};
 }
 
 export const R5_BASELINE=Object.freeze({release_id:'synergy-linux-389c509e47e55219',manifest_sha256:'43eae3fdc42a2bff9e0ba2fa369d708fb60d14e90c6e18a6f344f5071c6cb23b'});

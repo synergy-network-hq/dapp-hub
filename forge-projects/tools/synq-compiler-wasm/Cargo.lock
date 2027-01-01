@@ -48,7 +48,6 @@ version = "0.1.0"
 dependencies = [
  "pest",
  "pest_derive",
- "quantumvm",
  "serde",
  "serde_json",
  "sha2",
@@ -257,10 +256,6 @@ dependencies = [
  "ar_archive_writer",
  "cc",
 ]
-
-[[package]]
-name = "quantumvm"
-version = "1.0.0"
 
 [[package]]
 name = "quote"

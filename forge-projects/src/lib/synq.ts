@@ -23,18 +23,18 @@ export const SYNQ_TEMPLATE_FILES = {
 name = "counter-starter"
 
 [network]
-id = "synergy-testnet-v3"
-chain_id = 1266
+id = "synergy-testnet"
+chain_id = 9969
 
 [runtime]
 target = "AIVM"
 
 [security]
-signature_algorithm = "ML-DSA-65"`,
+signature_algorithm = "ML-DSA-87"`,
   "README.md": `# Counter starter
 
 This project was created from the explicit ForgeIDE SynQ starter template.
 ForgeIDE can compile this contract locally and run deterministic artifact
-tests. On-chain AIVM deployment remains blocked until Testnet v3 exposes and
+tests. On-chain AIVM deployment remains blocked until Synergy Testnet exposes and
 proves the general-purpose SynQ admission and AIVM execution path.`,
 } as const;
