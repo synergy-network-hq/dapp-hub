@@ -18,6 +18,7 @@ pub(super) fn local_master_root(platform: &str) -> Option<&'static str> {
 }
 
 const CONTROLLER: &str = "/opt/synergy/tmp/controller/controller.py";
+const TRANSPORT_UNAVAILABLE: &str = "This Portal platform has no qualified native controller transport.";
 const LIMIT: u64 = 1_000_000;
 const REQUEST_LIMIT: usize = 16_384;
 const IDENTITY_GENERATION_UNCERTAIN: &str = "Validator identity preparation outcome is uncertain. Preserve pending custody and read its status before another change.";
@@ -363,6 +364,12 @@ pub(super) fn protect_control_directory(directory: &Path) -> Result<(), String> 
     let owner=std::fs::metadata(home).map_err(|_|"Operator home is inaccessible.")?.uid();
     if metadata.uid()!=owner { return Err("SSH control directory belongs to another operator.".into()); }
     std::fs::set_permissions(directory,std::fs::Permissions::from_mode(0o700)).map_err(|_|"Cannot protect SSH control directory.".to_string())
+}
+
+// Authorization callers must never write a host pin without a protected directory.
+#[cfg(not(unix))]
+pub(super) fn protect_control_directory(_: &Path) -> Result<(), String> {
+    Err(TRANSPORT_UNAVAILABLE.into())
 }
 
 pub(super) fn control_directory(home:&Path)->Result<std::path::PathBuf,String>{
@@ -1655,7 +1662,7 @@ pub(super) async fn execute_receipt_raw_locked(target:&Target,request:&Request,c
 async fn exchange(target:&Target,wire:&[u8],deadline:u64,control_dir:&Path,known_hosts:Option<&Path>,strict_receipt:bool,output_limit:u64) -> Result<Value,String> {
     target.validate()?;
     target.require_local_controller()?;
-    if !cfg!(unix) { return Err("This Portal platform has no qualified native controller transport.".into()); }
+    if !cfg!(unix) { return Err(TRANSPORT_UNAVAILABLE.into()); }
     let mut command = if target.kind=="local" {
         let mut c=tokio::process::Command::new("/usr/bin/sudo");
         c.args(["-n","/usr/bin/python3","-I","-B",CONTROLLER]); c
@@ -1773,6 +1780,15 @@ async fn exchange(target:&Target,wire:&[u8],deadline:u64,control_dir:&Path,known
         assert!(control_directory(Path::new("relative")).is_err());
         assert!(control_directory(&Path::new("/Users").join("x".repeat(80))).is_err());
     }
+    #[cfg(not(unix))]
+    #[test]
+    fn unsupported_transport_leaves_the_control_directory_absent() {
+        let path = std::env::temp_dir().join(format!("portal-ssh-test-{}", std::process::id()));
+        assert!(!path.try_exists().unwrap());
+        assert_eq!(protect_control_directory(&path), Err(TRANSPORT_UNAVAILABLE.into()));
+        assert!(!path.try_exists().unwrap());
+    }
+
     #[test] fn bootstrap_and_controller_never_share_the_same_ssh_master() {
         let target=Target{kind:"remote".into(),host:Some("host.example".into()),port:None,root:ROOT.into(),guest:None};
         let path=Path::new("/tmp/short");
